@@ -97,7 +97,7 @@ router.get('/', proteger, async (req, res) => {
         // Filtro Multi-Tenant:
         const esSuperAdmin = req.usuario.rol === 'superadmin' || req.usuario.rol === 'admin_nacional';
         if (esSuperAdmin) {
-            if (req.query.fraternidadId) {
+            if (req.query.fraternidadId && req.query.fraternidadId !== 'all-peru' && req.query.fraternidadId !== 'all') {
                 filtro.fraternidadId = req.query.fraternidadId;
             }
         } else {
