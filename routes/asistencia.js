@@ -67,41 +67,55 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) 
 // @access  Private (Admin/Consejo)
 router.post('/lote', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
     try {
-        const { asistencias, fecha, tipoReunion } = req.body;
-        
-        const bulkOps = asistencias.map(asis => {
-            const fechaNormalizada = new Date(fecha);
-            fechaNormalizada.setHours(12, 0, 0, 0); // Normalizar a mediodía para evitar desfases de zona horaria en la búsqueda
+        const { asistencias, fecha, tipoReunion, tema } = req.body;
+        const esSuperAdmin = req.usuario.rol === 'superadmin' || req.usuario.rol === 'admin_nacional';
+        const qFrat = req.body.fraternidadId || req.query.fraternidadId;
+        const targetFratId = esSuperAdmin && qFrat && qFrat !== 'all-peru' && qFrat !== 'all'
+            ? qFrat
+            : (req.usuario.fraternidadId || req.usuario.fraternidad_id);
 
-            const filter = asis.usuarioId 
-                ? { 
-                    usuario: asis.usuarioId, 
-                    fecha: { $gte: new Date(fechaNormalizada).setHours(0,0,0,0), $lte: new Date(fechaNormalizada).setHours(23,59,59,999) }, 
-                    tipoReunion 
+        const fechaStr = String(fecha || '').trim();
+        const fechaNormalizada = /^\d{4}-\d{2}-\d{2}$/.test(fechaStr)
+            ? new Date(`${fechaStr}T12:00:00.000Z`)
+            : (() => {
+                const d = new Date(fecha);
+                d.setHours(12, 0, 0, 0);
+                return d;
+            })();
+
+        const bulkOps = asistencias.map(asis => {
+            const filter = asis.usuarioId
+                ? {
+                    usuario: asis.usuarioId,
+                    fecha: { $gte: new Date(fechaNormalizada).setHours(0, 0, 0, 0), $lte: new Date(fechaNormalizada).setHours(23, 59, 59, 999) },
+                    tipoReunion
                 }
-                : { 
-                    nombreInvitado: asis.nombreInvitado, 
-                    fecha: { $gte: new Date(fechaNormalizada).setHours(0,0,0,0), $lte: new Date(fechaNormalizada).setHours(23,59,59,999) }, 
-                    tipoReunion 
+                : {
+                    nombreInvitado: asis.nombreInvitado,
+                    fecha: { $gte: new Date(fechaNormalizada).setHours(0, 0, 0, 0), $lte: new Date(fechaNormalizada).setHours(23, 59, 59, 999) },
+                    tipoReunion
                 };
+
+            const setFields = {
+                usuario: asis.usuarioId || null,
+                nombreInvitado: asis.nombreInvitado || null,
+                fecha: fechaNormalizada,
+                tipoReunion,
+                estado: asis.estado || 'presente',
+                presente: asis.estado === 'presente',
+                metodoRegistro: 'manual_web',
+                registradoPor: req.usuario._id,
+                fraternidadId: targetFratId
+            };
+
+            if (asis.observaciones !== undefined || tema !== undefined) {
+                setFields.observaciones = asis.observaciones !== undefined ? asis.observaciones : tema;
+            }
 
             return {
                 updateOne: {
                     filter,
-                    update: {
-                        $set: {
-                            usuario: asis.usuarioId,
-                            nombreInvitado: asis.nombreInvitado,
-                            fecha: fechaNormalizada,
-                            tipoReunion,
-                            estado: asis.estado || 'presente',
-                            presente: asis.estado === 'presente',
-                            metodoRegistro: 'manual_web',
-                            observaciones: asis.observaciones || '',
-                            registradoPor: req.usuario._id,
-                            fraternidadId: req.usuario.fraternidadId || req.usuario.fraternidad_id
-                        }
-                    },
+                    update: { $set: setFields },
                     upsert: true
                 }
             };
@@ -195,7 +209,7 @@ router.get('/', proteger, async (req, res) => {
         // Filtro Multi-Tenant: Superadmin puede ver todo o filtrar por fraternidadId, locales ven solo la suya
         const esSuperAdmin = req.usuario.rol === 'superadmin' || req.usuario.rol === 'admin_nacional';
         if (esSuperAdmin) {
-            if (req.query.fraternidadId) {
+            if (req.query.fraternidadId && req.query.fraternidadId !== 'all-peru' && req.query.fraternidadId !== 'all') {
                 filtro.fraternidadId = req.query.fraternidadId;
             }
         } else {
@@ -284,13 +298,19 @@ router.get('/exportar', proteger, autorizarRoles('admin', 'consejo'), async (req
         const { fechaInicio, fechaFin } = req.query;
         let filtro = {};
 
+        const esSuperAdmin = req.usuario.rol === 'superadmin' || req.usuario.rol === 'admin_nacional';
+        if (esSuperAdmin) {
+            if (req.query.fraternidadId && req.query.fraternidadId !== 'all-peru' && req.query.fraternidadId !== 'all') {
+                filtro.fraternidadId = req.query.fraternidadId;
+            }
+        } else {
+            const fratId = req.usuario.fraternidadId || req.usuario.fraternidad_id;
+            if (fratId) filtro.fraternidadId = fratId;
+        }
+
         if (fechaInicio && fechaFin) {
-            const start = new Date(fechaInicio);
-            start.setHours(0, 0, 0, 0); // Inicio del día
-            
-            const end = new Date(fechaFin);
-            end.setHours(23, 59, 59, 999); // Final del día logístico
-            
+            const start = new Date(`${String(fechaInicio).slice(0, 10)}T00:00:00`);
+            const end = new Date(`${String(fechaFin).slice(0, 10)}T23:59:59`);
             filtro.fecha = { $gte: start, $lte: end };
         }
 
@@ -300,11 +320,11 @@ router.get('/exportar', proteger, autorizarRoles('admin', 'consejo'), async (req
 
         worksheet.columns = [
             { header: 'Fecha', key: 'fecha', width: 15 },
-            { header: 'Hermano', key: 'hermano', width: 30 },
-            { header: 'Tipo Reunión', key: 'tipo', width: 15 },
-            { header: 'Estado', key: 'estado', width: 10 },
+            { header: 'Hermano / Invitado', key: 'hermano', width: 32 },
+            { header: 'Tipo Reunión', key: 'tipo', width: 18 },
+            { header: 'Estado', key: 'estado', width: 14 },
             { header: 'Método', key: 'metodo', width: 15 },
-            { header: 'Observaciones', key: 'observaciones', width: 30 },
+            { header: 'Tema / Observaciones', key: 'observaciones', width: 32 },
         ];
 
         const asistencias = await Asistencia.find(filtro)
@@ -313,8 +333,8 @@ router.get('/exportar', proteger, autorizarRoles('admin', 'consejo'), async (req
 
         asistencias.forEach(a => {
             worksheet.addRow({
-                fecha: a.fecha ? new Date(a.fecha).toLocaleDateString('es-ES', { timeZone: 'America/Lima' }) : '',
-                hermano: a.usuario ? `${a.usuario.nombre} ${a.usuario.apellido}` : 'Usuario Eliminado',
+                fecha: a.fecha ? String(a.fecha).slice(0, 10).split('-').reverse().join('/') : '',
+                hermano: a.usuario ? `${a.usuario.nombre} ${a.usuario.apellido}` : (a.nombreInvitado ? `Invitado: ${a.nombreInvitado}` : 'Usuario Eliminado'),
                 tipo: a.tipoReunion,
                 estado: a.estado ? (a.estado.charAt(0).toUpperCase() + a.estado.slice(1)) : (a.presente ? 'Presente' : 'Falta'),
                 metodo: a.metodoRegistro,
@@ -335,6 +355,23 @@ router.get('/exportar', proteger, autorizarRoles('admin', 'consejo'), async (req
             message: 'Error al exportar excel',
             error: error.message
         });
+    }
+});
+
+// @route   DELETE /api/asistencia/:id
+// @desc    Eliminar un registro de asistencia (ej. invitado especial)
+// @access  Private (Admin/Consejo)
+router.delete('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
+    try {
+        const reg = await Asistencia.findById(req.params.id);
+        if (!reg) {
+            return res.status(404).json({ success: false, message: 'Registro no encontrado' });
+        }
+        await reg.deleteOne();
+        res.status(200).json({ success: true, message: 'Registro eliminado' });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ success: false, message: 'Error al eliminar registro', error: error.message });
     }
 });
 
