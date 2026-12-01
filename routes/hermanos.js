@@ -236,6 +236,18 @@ router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res
             }
         });
 
+        // Sincronizar campos duplicados camelCase/snake_case para que BaseModel.toPostgres persista siempre el valor actualizado
+        if (req.body.etapaFormacion !== undefined || req.body.etapa_formacion !== undefined) {
+            const nuevaEtapa = req.body.etapaFormacion ?? req.body.etapa_formacion;
+            hermano.etapaFormacion = nuevaEtapa;
+            hermano.etapa_formacion = nuevaEtapa;
+        }
+        if (esSuperAdmin && (req.body.fraternidadId !== undefined || req.body.fraternidad_id !== undefined)) {
+            const nuevaFrat = req.body.fraternidadId ?? req.body.fraternidad_id;
+            hermano.fraternidadId = nuevaFrat;
+            hermano.fraternidad_id = nuevaFrat;
+        }
+
         await hermano.save();
 
         // Devolver hermano sin password
