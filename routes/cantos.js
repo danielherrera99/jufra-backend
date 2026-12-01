@@ -58,7 +58,7 @@ router.get('/', proteger, async (req, res) => {
 // @access  Private (Admin/Consejo/Formador/Animador)
 router.post('/', proteger, autorizarRoles('admin', 'consejo', 'animador', 'coordinador'), upload.single('archivo'), async (req, res) => {
     try {
-        const { titulo, letra, categoria, autor } = req.body;
+        const { titulo, letra, categoria, autor, artista, tonalidad } = req.body;
 
         let archivoUrl = null;
         let archivoNombre = null;
@@ -72,8 +72,9 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo', 'animador', 'coord
         const canto = await Canto.create({
             titulo,
             letra,
-            categoria,
-            autor,
+            categoria: categoria || 'franciscano',
+            autor: autor !== undefined ? autor : (artista || ''),
+            tonalidad: tonalidad ? String(tonalidad).trim() : null,
             creadoPor: req.usuario._id,
             archivoUrl,
             archivoNombre,
@@ -132,7 +133,16 @@ router.put('/:id', proteger, autorizarRoles('admin', 'consejo', 'animador', 'coo
             return res.status(403).json({ success: false, message: 'No tienes permiso para editar este canto' });
         }
 
-        const datosActualizar = { ...req.body };
+        const datosActualizar = {};
+        if (req.body.titulo !== undefined) datosActualizar.titulo = req.body.titulo;
+        if (req.body.letra !== undefined) datosActualizar.letra = req.body.letra;
+        if (req.body.categoria !== undefined) datosActualizar.categoria = req.body.categoria;
+        if (req.body.autor !== undefined || req.body.artista !== undefined) {
+            datosActualizar.autor = req.body.autor !== undefined ? req.body.autor : req.body.artista;
+        }
+        if (req.body.tonalidad !== undefined) {
+            datosActualizar.tonalidad = req.body.tonalidad ? String(req.body.tonalidad).trim() : null;
+        }
         if (req.body.esNacional !== undefined) {
             datosActualizar.esNacional = parseEsNacional(req);
         }
