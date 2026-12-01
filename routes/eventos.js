@@ -256,6 +256,10 @@ router.put('/:id', proteger, autorizarRoles('admin', 'consejo', 'coordinador'), 
         if (camposActualizar.publicar_web !== undefined) {
             camposActualizar.publicar_web = camposActualizar.publicar_web === 'true' || camposActualizar.publicar_web === true;
         }
+        if (camposActualizar.esNacional !== undefined || camposActualizar.es_nacional !== undefined) {
+            camposActualizar.esNacional = parseEsNacional(req);
+            delete camposActualizar.es_nacional;
+        }
 
         const evento = await Evento.findByIdAndUpdate(req.params.id, camposActualizar, {
             new: true,
