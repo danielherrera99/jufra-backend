@@ -50,7 +50,7 @@ const upload = multer({
 // @access  Private (Admin/Consejo)
 router.post('/', proteger, autorizarRoles('admin', 'consejo'), upload.single('imagen'), async (req, res) => {
     try {
-        const { titulo, contenido, tipo, prioridad, fechaExpiracion, destacado, destinatarios, lat, lng } = req.body;
+        const { titulo, contenido, tipo, prioridad, fechaExpiracion, destacado, destinatarios, lat, lng, lugar, publicado } = req.body;
 
         let imagen = null;
         if (req.file) {
@@ -61,16 +61,20 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), upload.single('im
         }
 
         const targetFraternidadId = resolveTargetFraternidadId(req);
+        const isPublicado = !(publicado === false || publicado === 'false');
+        const isDestacado = destacado === true || destacado === 'true';
 
         const anuncioData = {
             titulo,
             contenido,
-            tipo,
-            prioridad,
+            tipo: tipo || 'general',
+            prioridad: prioridad || 'normal',
             imagen,
-            fechaExpiracion,
-            destacado,
-            destinatarios,
+            fechaExpiracion: fechaExpiracion && String(fechaExpiracion).trim() !== '' ? fechaExpiracion : null,
+            destacado: isDestacado,
+            publicado: isPublicado,
+            destinatarios: destinatarios || 'todos',
+            lugar: lugar || '',
             autor: req.usuario._id,
             fraternidadId: targetFraternidadId,
             esNacional: parseEsNacional(req)
@@ -90,23 +94,25 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), upload.single('im
 
         await anuncio.populate('autor', 'nombre apellido cargo');
 
-        // Notificar a los usuarios activos de la fraternidad a través de Push Notifications
-        try {
-            const queryNotif = { activo: true, expoPushToken: { $ne: null } };
-            if (targetFraternidadId) queryNotif.fraternidadId = targetFraternidadId;
-            const usuariosActivos = await Usuario.find(queryNotif);
-            const tokens = usuariosActivos.map(u => u.expoPushToken);
-            if (tokens.length > 0) {
-                const badgeStr = prioridad === 'alta' ? '🚨' : '📢';
-                await enviarNotificacionGrupal(
-                    tokens, 
-                    `${badgeStr} Nuevo Anuncio: ${titulo}`, 
-                    contenido.length > 60 ? contenido.substring(0, 60) + '...' : contenido,
-                    { id: anuncio._id, tipo: 'anuncio' }
-                );
+        // Notificar a los usuarios activos de la fraternidad si se publica de inmediato
+        if (isPublicado) {
+            try {
+                const queryNotif = { activo: true, expoPushToken: { $ne: null } };
+                if (targetFraternidadId) queryNotif.fraternidadId = targetFraternidadId;
+                const usuariosActivos = await Usuario.find(queryNotif);
+                const tokens = usuariosActivos.map(u => u.expoPushToken);
+                if (tokens.length > 0) {
+                    const badgeStr = prioridad === 'alta' ? '🚨' : '📢';
+                    await enviarNotificacionGrupal(
+                        tokens, 
+                        `${badgeStr} Nuevo Anuncio: ${titulo}`, 
+                        contenido.length > 60 ? contenido.substring(0, 60) + '...' : contenido,
+                        { id: anuncio._id, tipo: 'anuncio' }
+                    );
+                }
+            } catch (pushErr) {
+                console.error('Error enviando notificaciones para anuncio:', pushErr);
             }
-        } catch (pushErr) {
-            console.error('Error enviando notificaciones para anuncio:', pushErr);
         }
 
         res.status(201).json({
@@ -159,9 +165,18 @@ router.get('/', proteger, async (req, res) => {
         // Filtro Multi-Tenant: SuperAdmin ve todo o filtra por ?fraternidadId=..., locales ven su fraternidad + nacionales
         const filtroFinal = buildMultiTenantFilter(req, filtro, { allowNational: true });
 
-        const anuncios = await Anuncio.find(filtroFinal)
+        const anunciosRaw = await Anuncio.find(filtroFinal)
             .populate('autor', 'nombre apellido cargo foto')
             .sort({ destacado: -1, prioridad: -1, fechaPublicacion: -1 });
+
+        const esAdminOConsejo = req.usuario && (
+            ['admin', 'superadmin', 'admin_nacional', 'consejo'].includes(req.usuario.rol) ||
+            ['coordinador', 'vice-coordinador', 'secretario', 'tesorero', 'formador', 'animador'].includes(req.usuario.cargo)
+        );
+        const incluirBorradores = req.query.todos === 'true' && esAdminOConsejo;
+        const anuncios = incluirBorradores
+            ? anunciosRaw
+            : anunciosRaw.filter(a => a.publicado !== false);
 
         res.status(200).json({
             success: true,
@@ -248,6 +263,21 @@ router.get('/:id', proteger, async (req, res) => {
 router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), upload.single('imagen'), async (req, res) => {
     try {
         const camposActualizar = { ...req.body };
+
+        if (camposActualizar.destacado !== undefined) {
+            camposActualizar.destacado = camposActualizar.destacado === true || camposActualizar.destacado === 'true';
+        }
+        if (camposActualizar.publicado !== undefined) {
+            camposActualizar.publicado = !(camposActualizar.publicado === false || camposActualizar.publicado === 'false');
+        }
+        if (camposActualizar.esNacional !== undefined || camposActualizar.es_nacional !== undefined) {
+            camposActualizar.esNacional = parseEsNacional(req);
+        }
+        if (camposActualizar.fechaExpiracion === '' || camposActualizar.fechaExpiracion === 'null') {
+            camposActualizar.fechaExpiracion = null;
+        }
+        delete camposActualizar.lat;
+        delete camposActualizar.lng;
 
         if (req.file) {
             camposActualizar.imagen = req.file.path;
