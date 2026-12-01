@@ -1,18 +1,18 @@
 const express = require('express');
 const router = express.Router();
+const db = require('../db');
 const Mensaje = require('../models/Mensaje');
 const Usuario = require('../models/Usuario');
 const { proteger, autorizarRoles } = require('../middleware/auth');
 const { isSuperAdmin, getUserFraternidadId } = require('../utils/multiTenantFilter');
 
 // @route   GET /api/mensajes/conversaciones
-// @desc    Obtener lista de usuarios con los que tengo conversaciones
+// @desc    Obtener lista de usuarios con los que tengo conversaciones y conteo de no leidos
 // @access  Private
 router.get('/conversaciones', proteger, async (req, res) => {
     try {
-        const userId = req.usuario._id;
+        const userId = String(req.usuario._id || req.usuario.id);
 
-        // Encontrar todos los mensajes donde soy remitente o destinatario
         const mensajes = await Mensaje.find({
             $or: [{ remitente: userId }, { destinatario: userId }]
         }).sort({ createdAt: -1 });
@@ -20,25 +20,48 @@ router.get('/conversaciones', proteger, async (req, res) => {
         const usuariosMap = new Map();
 
         for (const msg of mensajes) {
-            const otroUsuarioId = msg.remitente.toString() === userId.toString()
-                ? msg.destinatario.toString()
-                : msg.remitente.toString();
+            const remId = String(msg.remitente_id || msg.remitente);
+            const destId = String(msg.destinatario_id || msg.destinatario);
+            const otroUsuarioId = remId === userId ? destId : remId;
 
             if (!usuariosMap.has(otroUsuarioId)) {
                 usuariosMap.set(otroUsuarioId, {
                     ultimoMensaje: msg,
-                    usuarioId: otroUsuarioId
+                    unreadCount: (!msg.leido && destId === userId) ? 1 : 0
+                });
+            } else if (!msg.leido && destId === userId) {
+                usuariosMap.get(otroUsuarioId).unreadCount += 1;
+            }
+        }
+
+        const otroIds = Array.from(usuariosMap.keys());
+        const userMap = new Map();
+        if (otroIds.length > 0) {
+            const users = await db('usuarios')
+                .whereIn('id', otroIds)
+                .select('id', 'nombre', 'apellido', 'foto_url', 'cargo', 'fraternidad_id', 'rol');
+            for (const u of users) {
+                userMap.set(String(u.id), {
+                    _id: u.id,
+                    id: u.id,
+                    nombre: u.nombre,
+                    apellido: u.apellido,
+                    foto: u.foto_url,
+                    cargo: u.cargo,
+                    fraternidadId: u.fraternidad_id,
+                    rol: u.rol
                 });
             }
         }
 
         const conversaciones = [];
         for (const [id, data] of usuariosMap) {
-            const usuario = await Usuario.findById(id).select('nombre apellido foto cargo');
+            const usuario = userMap.get(String(id));
             if (usuario) {
                 conversaciones.push({
                     usuario,
-                    ultimoMensaje: data.ultimoMensaje
+                    ultimoMensaje: data.ultimoMensaje,
+                    unreadCount: data.unreadCount
                 });
             }
         }
@@ -47,62 +70,6 @@ router.get('/conversaciones', proteger, async (req, res) => {
     } catch (error) {
         console.error(error);
         res.status(500).json({ success: false, message: 'Error al obtener conversaciones' });
-    }
-});
-
-// @route   GET /api/mensajes/:usuarioId
-// @desc    Obtener mensajes con un usuario específico
-// @access  Private
-router.get('/:usuarioId', proteger, async (req, res) => {
-    try {
-        const miId = req.usuario._id;
-        const otroId = req.params.usuarioId;
-
-        const mensajes = await Mensaje.find({
-            $or: [
-                { remitente: miId, destinatario: otroId },
-                { remitente: otroId, destinatario: miId }
-            ]
-        })
-            .sort({ createdAt: 1 })
-            .populate('remitente', 'nombre apellido')
-            .populate('destinatario', 'nombre apellido');
-
-        // Marcar como leídos los mensajes recibidos
-        await Mensaje.updateMany(
-            { remitente: otroId, destinatario: miId, leido: false },
-            { leido: true }
-        );
-
-        res.json({ success: true, mensajes });
-    } catch (error) {
-        console.error(error);
-        res.status(500).json({ success: false, message: 'Error al obtener mensajes' });
-    }
-});
-
-// @route   POST /api/mensajes
-// @desc    Enviar un mensaje
-// @access  Private
-router.post('/', proteger, async (req, res) => {
-    try {
-        const { destinatarioId, contenido } = req.body;
-
-        const mensaje = await Mensaje.create({
-            remitente: req.usuario._id,
-            destinatario: destinatarioId,
-            contenido,
-            fraternidadId: getUserFraternidadId(req.usuario)
-        });
-
-        const mensajePoblado = await Mensaje.findById(mensaje._id)
-            .populate('remitente', 'nombre apellido')
-            .populate('destinatario', 'nombre apellido');
-
-        res.status(201).json({ success: true, mensaje: mensajePoblado });
-    } catch (error) {
-        console.error(error);
-        res.status(500).json({ success: false, message: 'Error al enviar mensaje' });
     }
 });
 
@@ -182,6 +149,62 @@ router.get('/admin/chat/:user1Id/:user2Id', proteger, autorizarRoles('admin', 'c
     } catch (error) {
         console.error(error);
         res.status(500).json({ success: false, message: 'Error al obtener mensajes de la conversación' });
+    }
+});
+
+// @route   GET /api/mensajes/:usuarioId
+// @desc    Obtener mensajes con un usuario específico
+// @access  Private
+router.get('/:usuarioId', proteger, async (req, res) => {
+    try {
+        const miId = req.usuario._id;
+        const otroId = req.params.usuarioId;
+
+        const mensajes = await Mensaje.find({
+            $or: [
+                { remitente: miId, destinatario: otroId },
+                { remitente: otroId, destinatario: miId }
+            ]
+        })
+            .sort({ createdAt: 1 })
+            .populate('remitente', 'nombre apellido')
+            .populate('destinatario', 'nombre apellido');
+
+        // Marcar como leídos los mensajes recibidos
+        await Mensaje.updateMany(
+            { remitente: otroId, destinatario: miId, leido: false },
+            { leido: true }
+        );
+
+        res.json({ success: true, mensajes });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ success: false, message: 'Error al obtener mensajes' });
+    }
+});
+
+// @route   POST /api/mensajes
+// @desc    Enviar un mensaje
+// @access  Private
+router.post('/', proteger, async (req, res) => {
+    try {
+        const { destinatarioId, contenido } = req.body;
+
+        const mensaje = await Mensaje.create({
+            remitente: req.usuario._id,
+            destinatario: destinatarioId,
+            contenido,
+            fraternidadId: getUserFraternidadId(req.usuario)
+        });
+
+        const mensajePoblado = await Mensaje.findById(mensaje._id)
+            .populate('remitente', 'nombre apellido')
+            .populate('destinatario', 'nombre apellido');
+
+        res.status(201).json({ success: true, mensaje: mensajePoblado });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ success: false, message: 'Error al enviar mensaje' });
     }
 });
 
