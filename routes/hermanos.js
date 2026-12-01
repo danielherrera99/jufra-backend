@@ -1,6 +1,8 @@
 const express = require('express');
 const router = express.Router();
+const QRCode = require('qrcode');
 const Usuario = require('../models/Usuario');
+const Fraternidad = require('../models/Fraternidad');
 const { proteger, autorizarRoles } = require('../middleware/auth');
 
 // @route   GET /api/hermanos
@@ -84,6 +86,94 @@ router.get('/:id', proteger, async (req, res) => {
     }
 });
 
+// @route   POST /api/hermanos
+// @desc    Crear un hermano directamente desde el panel administrativo
+// @access  Private (Admin/Consejo)
+router.post('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
+    try {
+        const esSuperAdmin = req.usuario.rol === 'superadmin' || req.usuario.rol === 'admin_nacional';
+        const {
+            nombre, apellido, username, email, password, telefono,
+            rol, cargo, etapaFormacion, etapa_formacion,
+            nombreContactoEmergencia, contactoEmergencia, activo
+        } = req.body;
+
+        if (!nombre || !apellido || !username) {
+            return res.status(400).json({
+                success: false,
+                message: 'Nombre, apellido y nombre de usuario son requeridos'
+            });
+        }
+
+        const cleanUsername = String(username).trim();
+        const cleanEmail = email && String(email).trim() !== '' ? String(email).trim() : undefined;
+
+        const orConditions = [{ username: cleanUsername }];
+        if (cleanEmail) orConditions.push({ email: cleanEmail });
+
+        const existe = await Usuario.findOne({ $or: orConditions });
+        if (existe) {
+            return res.status(400).json({
+                success: false,
+                message: existe.username === cleanUsername
+                    ? 'El nombre de usuario ya está en uso'
+                    : 'El correo electrónico ya está registrado'
+            });
+        }
+
+        let targetFratId = esSuperAdmin
+            ? (req.body.fraternidadId || req.body.fraternidad_id || req.query.fraternidadId || req.usuario.fraternidadId || req.usuario.fraternidad_id)
+            : (req.usuario.fraternidadId || req.usuario.fraternidad_id);
+
+        if (!targetFratId || targetFratId === 'all-peru' || targetFratId === 'all') {
+            const pomalca = await Fraternidad.findOne({ nombre: 'JUFRA POMALCA' });
+            if (pomalca) targetFratId = pomalca._id || pomalca.id;
+        }
+
+        const initialPassword = (password && String(password).trim().length >= 6)
+            ? String(password).trim()
+            : 'jufra1234';
+
+        const nuevoHermano = await Usuario.create({
+            nombre: String(nombre).trim(),
+            apellido: String(apellido).trim(),
+            username: cleanUsername,
+            email: cleanEmail,
+            password: initialPassword,
+            telefono: telefono || '',
+            rol: rol || 'miembro',
+            cargo: cargo || 'ninguno',
+            etapaFormacion: etapaFormacion || etapa_formacion || 'aspirante',
+            nombreContactoEmergencia: nombreContactoEmergencia || '',
+            contactoEmergencia: contactoEmergencia || '',
+            activo: activo !== undefined ? Boolean(activo) : true,
+            fraternidadId: targetFratId
+        });
+
+        const qrData = JSON.stringify({
+            id: nuevoHermano._id,
+            nombre: nuevoHermano.nombreCompleto || `${nuevoHermano.nombre} ${nuevoHermano.apellido}`,
+            username: nuevoHermano.username
+        });
+        nuevoHermano.codigoQR = await QRCode.toDataURL(qrData);
+        await nuevoHermano.save();
+
+        const hermanoResp = await Usuario.findById(nuevoHermano._id).select('-password');
+        res.status(201).json({
+            success: true,
+            message: 'Hermano creado exitosamente',
+            hermano: hermanoResp
+        });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            success: false,
+            message: 'Error al crear hermano',
+            error: error.message
+        });
+    }
+});
+
 // @route   PUT /api/hermanos/:id
 // @desc    Actualizar información de un hermano
 // @access  Private (Admin/Consejo)
@@ -94,7 +184,8 @@ router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res
             'nombre', 'apellido', 'telefono', 'fechaNacimiento',
             'fechaIngreso', 'fechaPromesa', 'rol', 'cargo',
             'foto', 'activo', 'username', 'password', 'email',
-            'etapaFormacion', 'etapa_formacion'
+            'etapaFormacion', 'etapa_formacion',
+            'nombreContactoEmergencia', 'contactoEmergencia'
         ];
 
         // Solo Super Admin puede reasignar a un hermano de fraternidad
