@@ -28,12 +28,13 @@ router.get('/', async (req, res) => {
 // @access  Private (Admin/Consejo)
 router.post('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
     try {
-        const { titulo, contenido, tipo, categoria } = req.body;
+        const { titulo, contenido, tipo, categoria, fuente } = req.body;
         const newItem = await Espiritualidad.create({
             titulo,
             contenido,
             tipo,
             categoria,
+            fuente: fuente || '',
             creadoPor: req.usuario._id,
             fraternidadId: resolveTargetFraternidadId(req),
             esNacional: parseEsNacional(req)
@@ -50,7 +51,7 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) 
 // @access  Private (Admin/Consejo)
 router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
     try {
-        const { titulo, contenido, tipo, categoria } = req.body;
+        const { titulo, contenido, tipo, categoria, fuente } = req.body;
         let item = await Espiritualidad.findById(req.params.id);
         if (!item) return res.status(404).json({ success: false, message: 'No encontrado' });
         if (!canModifyItem(req, item)) {
@@ -61,7 +62,8 @@ router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res
         item.contenido = contenido || item.contenido;
         item.tipo = tipo || item.tipo;
         if (categoria !== undefined) item.categoria = categoria;
-        if (req.body.esNacional !== undefined) item.esNacional = parseEsNacional(req);
+        if (fuente !== undefined) item.fuente = fuente;
+        if (req.body.esNacional !== undefined || req.body.es_nacional !== undefined) item.esNacional = parseEsNacional(req);
 
         await item.save();
         res.json({ success: true, item });
