@@ -81,11 +81,9 @@ router.post('/foto', require('../middleware/auth').proteger, upload.single('foto
 });
 
 // @route   POST /api/auth/registro
-// @desc    Registrar nuevo usuario
+// @desc    Registrar nuevo usuario (con autocompletado y vínculo a historial_hermanos por DNI)
 // @access  Public
 router.post('/registro', [
-    body('nombre').notEmpty().withMessage('El nombre es requerido'),
-    body('apellido').notEmpty().withMessage('El apellido es requerido'),
     body('username').notEmpty().withMessage('El usuario es requerido'),
     body('password').isLength({ min: 6 }).withMessage('La contraseña debe tener al menos 6 caracteres')
 ], async (req, res) => {
@@ -98,21 +96,89 @@ router.post('/registro', [
             });
         }
 
-        const { nombre, apellido, username, email, password, telefono, fechaNacimiento, contactoEmergencia, nombreContactoEmergencia } = req.body;
+        const db = require('../db');
+        const HistorialHermano = require('../models/HistorialHermano');
+        const {
+            cleanDni,
+            joinApellidos,
+            splitApellidos,
+            sanitizeDateField
+        } = require('../utils/syncHermanoUsuario');
 
-        // Verificar si el usuario ya existe por username o email
-        const usuarioExiste = await Usuario.findOne({ 
-            $or: [{ username }, { email }]
-        });
-        
-        if (usuarioExiste) {
-            if (usuarioExiste.username === username) {
-                return res.status(400).json({
-                    success: false,
-                    message: 'El nombre de usuario ya está en uso'
-                });
+        const {
+            dni,
+            nombre,
+            nombres,
+            apellido,
+            apellidoPaterno,
+            apellidoMaterno,
+            username,
+            email,
+            password,
+            telefono,
+            fechaNacimiento,
+            contactoEmergencia,
+            nombreContactoEmergencia
+        } = req.body;
+
+        const cleanUsername = String(username).trim();
+        const dniLimpio = dni ? cleanDni(dni) : '';
+
+        // Buscar ficha en historial_hermanos si envió DNI
+        let existingHist = null;
+        if (dniLimpio) {
+            existingHist = await db('historial_hermanos').where('dni', dniLimpio).first();
+            if (existingHist) {
+                const cuentaExistente = await db('usuarios').where('persona_id', existingHist.id).first();
+                if (cuentaExistente) {
+                    return res.status(400).json({
+                        success: false,
+                        message: 'Este DNI ya tiene una cuenta registrada en el sistema.'
+                    });
+                }
             }
-            if (usuarioExiste.email === email) {
+        }
+
+        // Resolver datos finales (priorizando ficha maestra si existe)
+        const finalNombre = String(existingHist?.nombres || nombres || nombre || '').trim();
+        let finalPaterno = String(existingHist?.apellido_paterno || apellidoPaterno || '').trim();
+        let finalMaterno = String(existingHist?.apellido_materno ?? apellidoMaterno ?? '').trim();
+
+        if (!finalPaterno && apellido) {
+            const split = splitApellidos(apellido);
+            finalPaterno = split.apellidoPaterno;
+            if (!finalMaterno) finalMaterno = split.apellidoMaterno;
+        }
+
+        const finalApellido = joinApellidos(finalPaterno, finalMaterno) || String(apellido || '').trim();
+        if (!finalNombre || !finalApellido) {
+            return res.status(400).json({
+                success: false,
+                message: 'El nombre y los apellidos son requeridos.'
+            });
+        }
+
+        const rawEmail = email && String(email).trim() !== '' ? String(email).trim() : (existingHist?.email || '');
+        const finalEmail = rawEmail ? String(rawEmail).trim().toLowerCase() : undefined;
+        const finalTelefono = (telefono && String(telefono).trim()) || existingHist?.telefono || '';
+        const finalFechaNac = sanitizeDateField(fechaNacimiento || existingHist?.fecha_nacimiento) || null;
+
+        // Verificar si username o email ya existen en usuarios
+        const existingUserByUsername = await db('usuarios')
+            .whereRaw('LOWER(username) = ?', [cleanUsername.toLowerCase()])
+            .first();
+        if (existingUserByUsername) {
+            return res.status(400).json({
+                success: false,
+                message: 'El nombre de usuario ya está en uso'
+            });
+        }
+
+        if (finalEmail) {
+            const existingUserByEmail = await db('usuarios')
+                .whereRaw('LOWER(email) = ?', [finalEmail])
+                .first();
+            if (existingUserByEmail) {
                 return res.status(400).json({
                     success: false,
                     message: 'El correo electrónico ya está registrado'
@@ -120,25 +186,60 @@ router.post('/registro', [
             }
         }
 
-        // Determinar fraternidad asignada (Pomalca por defecto)
-        let fraternidadIdToAssign = req.body.fraternidadId || req.body.fraternidad_id;
+        // Determinar fraternidad asignada (ficha maestra > body > Pomalca por defecto)
+        let fraternidadIdToAssign = existingHist?.fraternidad_id || req.body.fraternidadId || req.body.fraternidad_id;
         if (!fraternidadIdToAssign) {
             const pomalca = await Fraternidad.findOne({ nombre: 'JUFRA POMALCA' });
             if (pomalca) fraternidadIdToAssign = pomalca._id || pomalca.id;
         }
 
-        // Crear usuario
+        // Si el DNI no estaba en historial_hermanos, crear primero la ficha maestra
+        let personaIdToLink = existingHist?.id || null;
+        if (dniLimpio && !existingHist) {
+            const createdHist = await HistorialHermano.create({
+                dni: dniLimpio,
+                nombres: finalNombre,
+                apellidoPaterno: finalPaterno || finalApellido,
+                apellidoMaterno: finalMaterno,
+                email: finalEmail || null,
+                telefono: finalTelefono || null,
+                fechaNacimiento: finalFechaNac,
+                nombreContactoEmergencia: nombreContactoEmergencia || null,
+                contactoEmergencia: contactoEmergencia || null,
+                fraternidadId: fraternidadIdToAssign,
+                etapaActual: 'aspirante',
+                estadoActual: 'activo',
+                origenRegistro: 'autoregistro'
+            });
+            personaIdToLink = createdHist.id;
+        } else if (existingHist) {
+            // Actualizar correo/teléfono en la ficha maestra si el usuario los completó o actualizó
+            const histUpdates = { updated_at: new Date() };
+            if (finalEmail && finalEmail !== (existingHist.email || '').toLowerCase()) histUpdates.email = finalEmail;
+            if (finalTelefono && finalTelefono !== existingHist.telefono) histUpdates.telefono = finalTelefono;
+            if (Object.keys(histUpdates).length > 1) {
+                await db('historial_hermanos').where('id', existingHist.id).update(histUpdates);
+            }
+        }
+
+        // Crear usuario vinculado con activo: false (espera aprobación del Consejo)
         const usuario = await Usuario.create({
-            nombre,
-            apellido,
-            username,
-            email: email || undefined, // Evitar guardar string vacío para que funcione sparse index
+            nombre: finalNombre,
+            apellido: finalApellido,
+            dni: dniLimpio || undefined,
+            personaId: personaIdToLink || undefined,
+            username: cleanUsername,
+            email: finalEmail || undefined,
             password,
-            telefono,
-            fechaNacimiento,
-            contactoEmergencia,
-            nombreContactoEmergencia,
-            fraternidadId: fraternidadIdToAssign
+            telefono: finalTelefono,
+            fechaNacimiento: finalFechaNac,
+            fechaIngreso: existingHist?.fecha_ingreso || undefined,
+            fechaPromesa: existingHist?.fecha_comprometido || undefined,
+            etapaFormacion: existingHist?.etapa_actual || 'aspirante',
+            contactoEmergencia: contactoEmergencia || existingHist?.contacto_emergencia || undefined,
+            nombreContactoEmergencia: nombreContactoEmergencia || existingHist?.nombre_contacto_emergencia || undefined,
+            fraternidadId: fraternidadIdToAssign,
+            activo: false
         });
 
         // Generar código QR para el usuario
@@ -152,8 +253,6 @@ router.post('/registro', [
         usuario.codigoQR = qrCode;
         await usuario.save();
 
-        // No generamos token porque el usuario debe ser aprobado primero
-
         res.status(201).json({
             success: true,
             message: 'Registro exitoso. Tu cuenta está pendiente de aprobación por el Consejo.',
@@ -161,7 +260,8 @@ router.post('/registro', [
                 id: usuario._id,
                 nombre: usuario.nombre,
                 apellido: usuario.apellido,
-                username: usuario.username
+                username: usuario.username,
+                personaId: personaIdToLink
             }
         });
     } catch (error) {
@@ -513,6 +613,10 @@ router.put('/perfil', require('../middleware/auth').proteger, async (req, res) =
         });
 
         await usuario.save();
+
+        // Sincronizar cambios hacia historial_hermanos si está vinculado
+        const { syncUsuarioToHistorial } = require('../utils/syncHermanoUsuario');
+        await syncUsuarioToHistorial(usuario);
 
         // Devolver usuario sin password
         usuario = await Usuario.findById(req.usuario._id).select('-password');

@@ -253,6 +253,10 @@ router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res
         // Devolver hermano sin password
         hermano = await Usuario.findById(req.params.id).select('-password');
 
+        // Sincronizar cambios hacia historial_hermanos si está vinculado
+        const { syncUsuarioToHistorial } = require('../utils/syncHermanoUsuario');
+        await syncUsuarioToHistorial(hermano);
+
         // Sincronizar pase de Google Wallet si el hermano ya lo tenía guardado
         try {
             const fratIdSync = hermano?.fraternidadId || hermano?.fraternidad_id;

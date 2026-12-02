@@ -12,7 +12,8 @@ const mappings = {
     resetPasswordCode: 'reset_password_code',
     resetPasswordExpire: 'reset_password_expire',
     fraternidadId: 'fraternidad_id',
-    etapaFormacion: 'etapa_formacion'
+    etapaFormacion: 'etapa_formacion',
+    personaId: 'persona_id'
 };
 
 module.exports = new BaseModel('usuarios', mappings);

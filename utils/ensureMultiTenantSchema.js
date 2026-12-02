@@ -87,6 +87,61 @@ async function ensureMultiTenantSchema() {
                     // Columna ya existente o ignorar si ya fue aplicada
                 }
             }
+
+            // Tabla Maestra historial_hermanos y enlace persona_id en usuarios
+            await db.raw(`
+                CREATE TABLE IF NOT EXISTS historial_hermanos (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    dni VARCHAR(20) UNIQUE NOT NULL,
+                    nombres VARCHAR(120) NOT NULL,
+                    apellido_paterno VARCHAR(100) NOT NULL,
+                    apellido_materno VARCHAR(100),
+                    sexo VARCHAR(30),
+                    fecha_nacimiento DATE,
+                    email VARCHAR(150),
+                    telefono VARCHAR(30),
+                    direccion VARCHAR(255),
+                    distrito VARCHAR(100),
+                    parroquia VARCHAR(150),
+                    ocupacion VARCHAR(150),
+                    talla_polo VARCHAR(10),
+                    alergias TEXT,
+                    tipo_sangre VARCHAR(10),
+                    condiciones_medicas TEXT,
+                    nombre_contacto_emergencia VARCHAR(150),
+                    contacto_emergencia VARCHAR(30),
+                    parentesco_contacto_emergencia VARCHAR(60),
+                    fraternidad_id UUID REFERENCES fraternidades(id) ON DELETE SET NULL,
+                    anio_nifra VARCHAR(20),
+                    anio_adofra VARCHAR(20),
+                    fecha_ingreso DATE,
+                    fecha_iniciacion DATE,
+                    fecha_aceptacion DATE,
+                    fecha_comprometido DATE,
+                    fecha_renovacion DATE,
+                    etapa_actual VARCHAR(50) NOT NULL DEFAULT 'aspirante',
+                    sacramentos VARCHAR(255),
+                    ministerios_talentos TEXT,
+                    estado_actual VARCHAR(50) NOT NULL DEFAULT 'activo',
+                    fraternidad_anterior VARCHAR(150),
+                    fecha_egreso_motivo TEXT,
+                    observaciones TEXT,
+                    origen_registro VARCHAR(50) DEFAULT 'consejo',
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                )
+            `);
+
+            await db.raw('CREATE INDEX IF NOT EXISTS idx_historial_hermanos_dni ON historial_hermanos (dni)');
+            await db.raw('CREATE INDEX IF NOT EXISTS idx_historial_hermanos_fraternidad ON historial_hermanos (fraternidad_id)');
+
+            try {
+                await db.raw('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS persona_id UUID UNIQUE REFERENCES historial_hermanos(id) ON DELETE SET NULL');
+                await db.raw('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS dni VARCHAR(20)');
+                await db.raw('CREATE INDEX IF NOT EXISTS idx_usuarios_persona_id ON usuarios (persona_id)');
+            } catch (uColErr) {
+                // Ignorar si ya existen
+            }
         } catch (err) {
             console.error('⚠️ Error en ensureMultiTenantSchema:', err.message);
             schemaPromise = null;

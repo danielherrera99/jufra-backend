@@ -85,6 +85,7 @@ const canModifyItem = (req, item) => {
 
 module.exports = {
     isSuperAdmin,
+    isAllFilter,
     getUserFraternidadId,
     resolveTargetFraternidadId,
     parseEsNacional,

@@ -82,6 +82,7 @@ if (!process.env.VERCEL) {
 // Rutas
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/hermanos', require('./routes/hermanos'));
+app.use('/api/historial-hermanos', require('./routes/historialHermanos'));
 app.use('/api/asistencia', require('./routes/asistencia'));
 app.use('/api/actas', require('./routes/actas'));
 app.use('/api/anuncios', require('./routes/anuncios'));
