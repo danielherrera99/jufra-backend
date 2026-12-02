@@ -98,7 +98,7 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), upload.single('im
         if (isPublicado) {
             try {
                 const queryNotif = { activo: true, expoPushToken: { $ne: null } };
-                if (targetFraternidadId) queryNotif.fraternidadId = targetFraternidadId;
+                if (targetFraternidadId && !anuncioData.esNacional) queryNotif.fraternidadId = targetFraternidadId;
                 const usuariosActivos = await Usuario.find(queryNotif);
                 const tokens = usuariosActivos.map(u => u.expoPushToken);
                 if (tokens.length > 0) {
@@ -112,6 +112,27 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), upload.single('im
                 }
             } catch (pushErr) {
                 console.error('Error enviando notificaciones para anuncio:', pushErr);
+            }
+
+            // Si el anuncio es URGENTE (prioridad === 'alta'), enviar push directo a carnets Google Wallet
+            if (prioridad === 'alta') {
+                try {
+                    const db = require('../db');
+                    const { broadcastWalletMessage } = require('../utils/googleWallet');
+                    let walletQuery = db('usuarios').where('activo', true).select('id');
+                    if (targetFraternidadId && !anuncioData.esNacional) {
+                        walletQuery = walletQuery.where('fraternidad_id', targetFraternidadId);
+                    }
+                    const walletUsers = await walletQuery;
+                    await broadcastWalletMessage({
+                        usuarios: walletUsers,
+                        header: `🚨 ${titulo}`,
+                        body: contenido,
+                        notify: true
+                    });
+                } catch (walletErr) {
+                    console.warn('⚠️ Error enviando push de anuncio a Google Wallet:', walletErr.message);
+                }
             }
         }
 

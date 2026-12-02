@@ -336,10 +336,11 @@ router.get('/perfil', require('../middleware/auth').proteger, async (req, res) =
 });
 
 // @route   GET /api/auth/wallet-pass
-// @desc    Generar Pase Digital Oficial de Google Wallet (JUFRA Pass)
+// @desc    Generar y sincronizar Pase Digital Oficial de Google Wallet (JUFRA Pass)
 // @access  Private
 router.get('/wallet-pass', require('../middleware/auth').proteger, async (req, res) => {
     try {
+        const db = require('../db');
         const usuario = await Usuario.findById(req.usuario._id);
         if (!usuario) {
             return res.status(404).json({ success: false, message: 'Usuario no encontrado' });
@@ -351,10 +352,41 @@ router.get('/wallet-pass', require('../middleware/auth').proteger, async (req, r
             fraternidad = await Fraternidad.findById(fratId);
         }
 
+        // Cargar próximos eventos geolocalizados (para hasta 10 merchantLocations) y asistencias
+        const hoyIso = new Date().toISOString().split('T')[0];
+        let upcomingEvents = [];
+        let attendanceCount = 0;
+
+        try {
+            const eventsQuery = db('eventos')
+                .where('fecha', '>=', hoyIso)
+                .orderBy('fecha', 'asc')
+                .limit(12);
+
+            if (fratId) {
+                eventsQuery.andWhere(function () {
+                    this.where('fraternidad_id', fratId).orWhere('es_nacional', true);
+                });
+            }
+
+            const [evRows, attRow] = await Promise.all([
+                eventsQuery,
+                db('asistencias')
+                    .where({ usuario_id: usuario.id, presente: true })
+                    .count('id as total')
+                    .first()
+            ]);
+
+            upcomingEvents = evRows || [];
+            attendanceCount = parseInt(attRow?.total || 0, 10) || 0;
+        } catch (metaErr) {
+            console.warn('⚠️ No se pudieron cargar eventos/asistencias para Wallet:', metaErr.message);
+        }
+
         const { generateGoogleWalletSaveUrl, syncGoogleWalletObject } = require('../utils/googleWallet');
         const [syncResult, walletResult] = await Promise.all([
-            syncGoogleWalletObject({ usuario, fraternidad }),
-            Promise.resolve(generateGoogleWalletSaveUrl({ usuario, fraternidad }))
+            syncGoogleWalletObject({ usuario, fraternidad, upcomingEvents, attendanceCount }),
+            Promise.resolve(generateGoogleWalletSaveUrl({ usuario, fraternidad, upcomingEvents, attendanceCount }))
         ]);
 
         res.status(200).json({
@@ -371,6 +403,59 @@ router.get('/wallet-pass', require('../middleware/auth').proteger, async (req, r
         });
     }
 });
+
+// @route   POST /api/auth/wallet-notify
+// @desc    Enviar mensaje push (TEXT_AND_NOTIFY) a carnets Google Wallet de la fraternidad
+// @access  Private (Admin/Consejo/SuperAdmin)
+router.post(
+    '/wallet-notify',
+    require('../middleware/auth').proteger,
+    require('../middleware/auth').autorizarRoles('admin', 'consejo'),
+    async (req, res) => {
+        try {
+            const { titulo, mensaje, esNacional } = req.body;
+            if (!titulo || !mensaje) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Título y mensaje son obligatorios.'
+                });
+            }
+
+            const db = require('../db');
+            const { isSuperAdmin, resolveTargetFraternidadId } = require('../utils/multiTenantFilter');
+            const { broadcastWalletMessage } = require('../utils/googleWallet');
+
+            const esSuper = isSuperAdmin(req.usuario);
+            const targetFratId = esNacional && esSuper ? null : resolveTargetFraternidadId(req);
+
+            let query = db('usuarios').where('activo', true).select('id', 'nombre', 'apellido');
+            if (targetFratId) {
+                query = query.where('fraternidad_id', targetFratId);
+            }
+
+            const usuarios = await query;
+            const result = await broadcastWalletMessage({
+                usuarios,
+                header: String(titulo).trim(),
+                body: String(mensaje).trim(),
+                notify: true
+            });
+
+            res.status(200).json({
+                success: true,
+                message: `Aviso enviado a Google Wallet (${result.sent} tarjetas actualizadas, ${result.skipped} sin carnet guardado).`,
+                ...result
+            });
+        } catch (error) {
+            console.error('Error en /wallet-notify:', error);
+            res.status(500).json({
+                success: false,
+                message: 'Error enviando aviso a Google Wallet',
+                error: error.message
+            });
+        }
+    }
+);
 
 // @route   PUT /api/auth/perfil
 // @desc    Actualizar perfil del usuario autenticado

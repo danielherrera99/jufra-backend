@@ -37,11 +37,14 @@ router.get('/:id', async (req, res) => {
 // @access  Private
 router.post('/', proteger, autorizarRoles('superadmin', 'admin_nacional'), async (req, res) => {
     try {
-        const { nombre, departamento, parroquia, zona, contacto, telefono, enlaceSocial } = req.body;
+        const { nombre, departamento, parroquia, zona, contacto, telefono, enlaceSocial, latitud, longitud } = req.body;
         
         if (!nombre || !departamento || !zona) {
             return res.status(400).json({ success: false, message: 'Nombre, departamento y zona son obligatorios' });
         }
+
+        const parsedLat = latitud !== undefined && latitud !== null && latitud !== '' ? parseFloat(latitud) : null;
+        const parsedLng = longitud !== undefined && longitud !== null && longitud !== '' ? parseFloat(longitud) : null;
 
         const nuevaFraternidad = await Fraternidad.create({
             nombre,
@@ -50,7 +53,9 @@ router.post('/', proteger, autorizarRoles('superadmin', 'admin_nacional'), async
             zona,
             contacto,
             telefono,
-            enlaceSocial
+            enlaceSocial,
+            ...(Number.isFinite(parsedLat) ? { latitud: parsedLat } : {}),
+            ...(Number.isFinite(parsedLng) ? { longitud: parsedLng } : {})
         });
 
         res.status(201).json({ success: true, data: nuevaFraternidad });
@@ -65,9 +70,12 @@ router.post('/', proteger, autorizarRoles('superadmin', 'admin_nacional'), async
 // @access  Private
 router.put('/:id', proteger, async (req, res) => {
     try {
-        const userRole = (req.user?.rol || '').toLowerCase();
-        const userFraternidad = req.user?.fraternidad_id || req.user?.fraternidadId;
-        const isGlobalAdmin = ['admin', 'superadmin', 'consejo', 'admin_nacional'].includes(userRole);
+        const actor = req.usuario || req.user;
+        const userRole = (actor?.rol || '').toLowerCase();
+        const userCargo = (actor?.cargo || '').toLowerCase();
+        const userFraternidad = actor?.fraternidad_id || actor?.fraternidadId;
+        const isGlobalAdmin = ['admin', 'superadmin', 'consejo', 'admin_nacional'].includes(userRole) ||
+            ['coordinador', 'vice-coordinador', 'secretario', 'tesorero', 'formador'].includes(userCargo);
         const isLocalCoord = userFraternidad && String(userFraternidad) === String(req.params.id);
 
         if (!isGlobalAdmin && !isLocalCoord) {
@@ -77,7 +85,7 @@ router.put('/:id', proteger, async (req, res) => {
         const { 
             nombre, departamento, parroquia, zona, contacto, telefono, enlaceSocial,
             descripcion, lema, direccion, horarioReunion, instagram, facebook, tiktok,
-            bannerUrl, logoUrl
+            bannerUrl, logoUrl, latitud, longitud
         } = req.body;
         
         let fraternidad = await Fraternidad.findById(req.params.id);
@@ -104,6 +112,12 @@ router.put('/:id', proteger, async (req, res) => {
         if (tiktok !== undefined) fraternidad.tiktok = tiktok;
         if (bannerUrl !== undefined) fraternidad.bannerUrl = bannerUrl;
         if (logoUrl !== undefined) fraternidad.logoUrl = logoUrl;
+        if (latitud !== undefined) {
+            fraternidad.latitud = latitud === null || latitud === '' ? null : parseFloat(latitud);
+        }
+        if (longitud !== undefined) {
+            fraternidad.longitud = longitud === null || longitud === '' ? null : parseFloat(longitud);
+        }
 
         await fraternidad.save();
         res.json({ success: true, data: fraternidad, message: '¡Datos de la fraternidad actualizados con éxito!' });

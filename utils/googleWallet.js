@@ -2,8 +2,8 @@ const jwt = require('jsonwebtoken');
 
 /**
  * Generador y sincronizador de Pases de Google Wallet para JUFRA
- * Soporta GenericClass y GenericObject con código QR, geofencing (merchantLocations)
- * y sincronización automática vía Google Wallet REST API (PATCH).
+ * - Generic Pass (Carnet Oficial): QR, hasta 10 ubicaciones geofenced, asistencias, enlaces y push (addMessage).
+ * - Event Ticket Pass: Entradas digitales para retiros, misas y encuentros nacionales/zonales.
  */
 
 const COORDENADAS_SEDES = {
@@ -24,6 +24,14 @@ function normalizePrivateKey(rawKey) {
         key = key.replace(/\\n/g, '\n');
     }
     return key;
+}
+
+function getWalletCredentials() {
+    const issuerId = process.env.GOOGLE_WALLET_ISSUER_ID;
+    const clientEmail = process.env.GOOGLE_WALLET_CLIENT_EMAIL;
+    const privateKey = normalizePrivateKey(process.env.GOOGLE_WALLET_PRIVATE_KEY);
+    if (!issuerId || !clientEmail || !privateKey) return null;
+    return { issuerId, clientEmail, privateKey };
 }
 
 function resolveCoordenadas(fraternidad) {
@@ -75,13 +83,42 @@ function resolveEtapaPass(usuario) {
     return 'ASPIRANTE';
 }
 
+function buildMerchantLocations(fraternidad, upcomingEvents = []) {
+    const sedeCoords = resolveCoordenadas(fraternidad);
+    const locations = [{ latitude: sedeCoords.lat, longitude: sedeCoords.lng }];
+
+    const isNearExisting = (lat, lng) =>
+        locations.some(
+            (loc) => Math.abs(loc.latitude - lat) < 0.0005 && Math.abs(loc.longitude - lng) < 0.0005
+        );
+
+    for (const ev of Array.isArray(upcomingEvents) ? upcomingEvents : []) {
+        if (locations.length >= 10) break; // Límite oficial de Google Wallet API: máx. 10
+        const lat = parseFloat(ev?.ubicacion?.lat ?? ev?.latitud);
+        const lng = parseFloat(ev?.ubicacion?.lng ?? ev?.longitud);
+        if (!Number.isNaN(lat) && !Number.isNaN(lng) && !isNearExisting(lat, lng)) {
+            locations.push({ latitude: lat, longitude: lng });
+        }
+    }
+
+    return locations;
+}
+
+function formatShortDate(raw) {
+    if (!raw) return '';
+    const match = String(raw).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!match) return '';
+    const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+    const mIdx = parseInt(match[2], 10) - 1;
+    return `${match[3]} ${months[mIdx] || match[2]}`;
+}
+
 /**
  * Genera el GenericObject y GenericClass para el carnet digital de un hermano JUFRA.
  */
-function buildPassPayload({ usuario, fraternidad, issuerId }) {
+function buildPassPayload({ usuario, fraternidad, issuerId, upcomingEvents = [], attendanceCount = 0 }) {
     const classId = `${issuerId}.jufra_carnet_oficial_v1`;
     const objectId = `${issuerId}.jufra_pass_${usuario.id || usuario._id}`.replace(/[^a-zA-Z0-9_\-\.]/g, '_');
-    const sedeCoords = resolveCoordenadas(fraternidad);
 
     const genericClass = {
         id: classId
@@ -92,6 +129,44 @@ function buildPassPayload({ usuario, fraternidad, issuerId }) {
         nombre: usuario.nombreCompleto || `${usuario.nombre} ${usuario.apellido}`,
         username: usuario.username
     });
+
+    const textModulesData = [
+        {
+            id: 'cargo',
+            header: 'CARGO',
+            body: usuario.cargo && usuario.cargo !== 'ninguno' ? usuario.cargo.toUpperCase().replace('_', ' ') : 'HERMANO DE BASE'
+        },
+        {
+            id: 'etapa',
+            header: 'ETAPA FORMATIVA',
+            body: resolveEtapaPass(usuario)
+        },
+        {
+            id: 'parroquia',
+            header: 'PARROQUIA / TEMPLO',
+            body: fraternidad?.parroquia || fraternidad?.direccion || 'Parroquia María del Perpetuo Socorro'
+        },
+        {
+            id: 'reunion',
+            header: 'HORARIO REUNIÓN',
+            body: fraternidad?.horarioReunion || fraternidad?.horario_reunion || 'Sábados'
+        },
+        {
+            id: 'asistencias',
+            header: 'ASISTENCIAS REGISTRADAS',
+            body: `${attendanceCount} ${attendanceCount === 1 ? 'encuentro' : 'encuentros'}`
+        }
+    ];
+
+    const nextEvent = Array.isArray(upcomingEvents) && upcomingEvents.length > 0 ? upcomingEvents[0] : null;
+    if (nextEvent) {
+        const fStr = formatShortDate(nextEvent.fecha);
+        textModulesData.push({
+            id: 'proximo_encuentro',
+            header: 'PRÓXIMO ENCUENTRO',
+            body: [nextEvent.titulo, fStr].filter(Boolean).join(' · ')
+        });
+    }
 
     const genericObject = {
         id: objectId,
@@ -132,33 +207,20 @@ function buildPassPayload({ usuario, fraternidad, issuerId }) {
             value: qrData,
             alternateText: usuario.username || 'JUFRA PERÚ'
         },
-        textModulesData: [
-            {
-                id: 'cargo',
-                header: 'CARGO',
-                body: usuario.cargo && usuario.cargo !== 'ninguno' ? usuario.cargo.toUpperCase().replace('_', ' ') : 'HERMANO DE BASE'
-            },
-            {
-                id: 'etapa',
-                header: 'ETAPA FORMATIVA',
-                body: resolveEtapaPass(usuario)
-            },
-            {
-                id: 'parroquia',
-                header: 'PARROQUIA / TEMPLO',
-                body: fraternidad?.parroquia || fraternidad?.direccion || 'Parroquia María del Perpetuo Socorro'
-            },
-            {
-                id: 'reunion',
-                header: 'HORARIO REUNIÓN',
-                body: fraternidad?.horarioReunion || fraternidad?.horario_reunion || 'Sábados'
-            }
-        ],
+        textModulesData,
         linksModuleData: {
             uris: [
                 {
                     uri: 'https://jufrapomalca.vercel.app',
                     description: 'Portal Web Oficial JUFRA'
+                },
+                {
+                    uri: 'https://jufrapomalca.vercel.app/dashboard/eventos',
+                    description: 'Calendario de Eventos'
+                },
+                {
+                    uri: 'https://jufrapomalca.vercel.app/dashboard/cantos',
+                    description: 'Cancionero Fraterno'
                 }
             ]
         },
@@ -169,12 +231,7 @@ function buildPassPayload({ usuario, fraternidad, issuerId }) {
                 id: 'bienvenida_jufra'
             }
         ],
-        merchantLocations: [
-            {
-                latitude: sedeCoords.lat,
-                longitude: sedeCoords.lng
-            }
-        ]
+        merchantLocations: buildMerchantLocations(fraternidad, upcomingEvents)
     };
 
     return { genericClass, genericObject };
@@ -217,20 +274,22 @@ async function getGoogleAccessToken({ clientEmail, privateKey }) {
 
 /**
  * Actualiza (PATCH) un GenericObject ya emitido en Google Wallet si existe en el servidor de Google.
- * Permite actualizar coordenadas, etapa, cargo o parroquia sin que el usuario tenga que borrar el carnet.
  */
-async function syncGoogleWalletObject({ usuario, fraternidad }) {
-    const issuerId = process.env.GOOGLE_WALLET_ISSUER_ID;
-    const clientEmail = process.env.GOOGLE_WALLET_CLIENT_EMAIL;
-    const privateKey = normalizePrivateKey(process.env.GOOGLE_WALLET_PRIVATE_KEY);
-
-    if (!issuerId || !clientEmail || !privateKey || !usuario) {
+async function syncGoogleWalletObject({ usuario, fraternidad, upcomingEvents = [], attendanceCount = 0 }) {
+    const creds = getWalletCredentials();
+    if (!creds || !usuario) {
         return { synced: false, reason: 'missing_config' };
     }
 
     try {
-        const { genericObject } = buildPassPayload({ usuario, fraternidad, issuerId });
-        const accessToken = await getGoogleAccessToken({ clientEmail, privateKey });
+        const { genericObject } = buildPassPayload({
+            usuario,
+            fraternidad,
+            issuerId: creds.issuerId,
+            upcomingEvents,
+            attendanceCount
+        });
+        const accessToken = await getGoogleAccessToken(creds);
         const url = `https://walletobjects.googleapis.com/walletobjects/v1/genericObject/${encodeURIComponent(genericObject.id)}`;
 
         const resp = await fetch(url, {
@@ -266,14 +325,105 @@ async function syncGoogleWalletObject({ usuario, fraternidad }) {
 }
 
 /**
+ * Envía un mensaje push (TEXT_AND_NOTIFY) directo al carnet en Google Wallet de un usuario.
+ */
+async function sendWalletMessageWithToken({ accessToken, issuerId, usuario, header, body, notify = true, messageId }) {
+    const objectId = `${issuerId}.jufra_pass_${usuario.id || usuario._id}`.replace(/[^a-zA-Z0-9_\-\.]/g, '_');
+    const url = `https://walletobjects.googleapis.com/walletobjects/v1/genericObject/${encodeURIComponent(objectId)}/addMessage`;
+
+    const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+            message: {
+                id: messageId || `msg_${Date.now()}`,
+                header: String(header || 'Aviso JUFRA').slice(0, 120),
+                body: String(body || '').slice(0, 500),
+                messageType: notify ? 'TEXT_AND_NOTIFY' : 'TEXT'
+            }
+        })
+    });
+
+    if (resp.status === 404) {
+        return { sent: false, notFound: true, objectId };
+    }
+    if (!resp.ok) {
+        const errBody = await resp.text().catch(() => '');
+        return { sent: false, status: resp.status, error: errBody, objectId };
+    }
+    return { sent: true, status: resp.status, objectId };
+}
+
+async function pushWalletMessage({ usuario, header, body, notify = true }) {
+    const creds = getWalletCredentials();
+    if (!creds || !usuario) return { sent: false, reason: 'missing_config' };
+    try {
+        const accessToken = await getGoogleAccessToken(creds);
+        return await sendWalletMessageWithToken({
+            accessToken,
+            issuerId: creds.issuerId,
+            usuario,
+            header,
+            body,
+            notify
+        });
+    } catch (err) {
+        return { sent: false, error: err.message };
+    }
+}
+
+async function broadcastWalletMessage({ usuarios = [], header, body, notify = true }) {
+    const creds = getWalletCredentials();
+    if (!creds || !Array.isArray(usuarios) || usuarios.length === 0) {
+        return { sent: 0, skipped: 0, failed: 0, reason: 'missing_config_or_users' };
+    }
+
+    try {
+        const accessToken = await getGoogleAccessToken(creds);
+        const msgId = `msg_${Date.now()}`;
+        let sent = 0;
+        let skipped = 0;
+        let failed = 0;
+
+        for (let i = 0; i < usuarios.length; i += 10) {
+            const batch = usuarios.slice(i, i + 10);
+            const results = await Promise.allSettled(
+                batch.map((u) =>
+                    sendWalletMessageWithToken({
+                        accessToken,
+                        issuerId: creds.issuerId,
+                        usuario: u,
+                        header,
+                        body,
+                        notify,
+                        messageId: msgId
+                    })
+                )
+            );
+            for (const r of results) {
+                if (r.status === 'fulfilled' && r.value.sent) sent++;
+                else if (r.status === 'fulfilled' && r.value.notFound) skipped++;
+                else failed++;
+            }
+        }
+
+        return { sent, skipped, failed };
+    } catch (err) {
+        console.warn('⚠️ Error en broadcast Google Wallet:', err.message);
+        return { sent: 0, skipped: 0, failed: usuarios.length, error: err.message };
+    }
+}
+
+/**
  * Obtiene la URL oficial para guardar el carnet en Google Wallet
  */
-function generateGoogleWalletSaveUrl({ usuario, fraternidad }) {
-    const issuerId = process.env.GOOGLE_WALLET_ISSUER_ID;
-    const clientEmail = process.env.GOOGLE_WALLET_CLIENT_EMAIL;
-    const privateKey = normalizePrivateKey(process.env.GOOGLE_WALLET_PRIVATE_KEY);
+function generateGoogleWalletSaveUrl({ usuario, fraternidad, upcomingEvents = [], attendanceCount = 0 }) {
+    const creds = getWalletCredentials();
 
-    if (!issuerId || !clientEmail || !privateKey) {
+    if (!creds) {
         return {
             isConfigured: false,
             message: 'Credenciales de Google Wallet no configuradas aún en el servidor.',
@@ -295,10 +445,16 @@ function generateGoogleWalletSaveUrl({ usuario, fraternidad }) {
     }
 
     try {
-        const { genericClass, genericObject } = buildPassPayload({ usuario, fraternidad, issuerId });
+        const { genericClass, genericObject } = buildPassPayload({
+            usuario,
+            fraternidad,
+            issuerId: creds.issuerId,
+            upcomingEvents,
+            attendanceCount
+        });
 
         const claims = {
-            iss: clientEmail,
+            iss: creds.clientEmail,
             aud: 'google',
             typ: 'savetowallet',
             iat: Math.floor(Date.now() / 1000),
@@ -308,7 +464,7 @@ function generateGoogleWalletSaveUrl({ usuario, fraternidad }) {
             }
         };
 
-        const token = jwt.sign(claims, privateKey, { algorithm: 'RS256' });
+        const token = jwt.sign(claims, creds.privateKey, { algorithm: 'RS256' });
         const saveUrl = `https://pay.google.com/gp/v/save/${token}`;
 
         return {
@@ -332,9 +488,134 @@ function generateGoogleWalletSaveUrl({ usuario, fraternidad }) {
     }
 }
 
+/**
+ * Genera una entrada oficial de Google Wallet (EventTicket) para un Evento/Retiro.
+ */
+function generateEventTicketSaveUrl({ evento, usuario, fraternidad }) {
+    const creds = getWalletCredentials();
+    if (!creds || !evento || !usuario) {
+        return {
+            isConfigured: false,
+            message: 'Credenciales de Google Wallet no configuradas en el servidor.'
+        };
+    }
+
+    try {
+        const eventoIdClean = String(evento.id || evento._id).replace(/[^a-zA-Z0-9_\-\.]/g, '_');
+        const userIdClean = String(usuario.id || usuario._id).replace(/[^a-zA-Z0-9_\-\.]/g, '_');
+        const classId = `${creds.issuerId}.jufra_evento_${eventoIdClean}`;
+        const objectId = `${creds.issuerId}.jufra_ticket_${eventoIdClean}_${userIdClean}`;
+
+        const dateStr = evento.fecha ? String(evento.fecha).split('T')[0] : new Date().toISOString().split('T')[0];
+        const horaMatch = String(evento.hora || '').match(/^(\d{1,2}):(\d{2})/);
+        const hh = horaMatch ? horaMatch[1].padStart(2, '0') : '09';
+        const mm = horaMatch ? horaMatch[2] : '00';
+        const startIso = `${dateStr}T${hh}:${mm}:00-05:00`;
+
+        const lat = parseFloat(evento?.ubicacion?.lat ?? evento?.latitud);
+        const lng = parseFloat(evento?.ubicacion?.lng ?? evento?.longitud);
+        const hasCoords = !Number.isNaN(lat) && !Number.isNaN(lng);
+
+        const eventTicketClass = {
+            id: classId,
+            issuerName: fraternidad?.nombre || 'Juventud Franciscana del Perú',
+            eventName: {
+                defaultValue: {
+                    language: 'es-419',
+                    value: String(evento.titulo || 'Encuentro JUFRA')
+                }
+            },
+            dateTime: {
+                start: startIso
+            },
+            venue: {
+                name: {
+                    defaultValue: {
+                        language: 'es-419',
+                        value: String(evento.lugar || fraternidad?.parroquia || 'Sede Fraterna JUFRA')
+                    }
+                },
+                address: {
+                    defaultValue: {
+                        language: 'es-419',
+                        value: fraternidad?.departamento ? `${fraternidad.departamento}, Perú` : 'Perú'
+                    }
+                }
+            },
+            logo: {
+                sourceUri: {
+                    uri: 'https://jufrapomalca.vercel.app/logo_jufra.png'
+                },
+                contentDescription: {
+                    defaultValue: {
+                        language: 'es-419',
+                        value: 'JUFRA Perú'
+                    }
+                }
+            },
+            hexBackgroundColor: '#451a03',
+            reviewStatus: 'UNDER_REVIEW',
+            ...(hasCoords ? { locations: [{ latitude: lat, longitude: lng }] } : {})
+        };
+
+        const nombreCompleto = `${usuario.nombre || ''} ${usuario.apellido || ''}`.trim();
+        const eventTicketObject = {
+            id: objectId,
+            classId: classId,
+            state: 'ACTIVE',
+            ticketHolderName: nombreCompleto || usuario.username,
+            ticketNumber: `JUFRA-${userIdClean.slice(-6).toUpperCase()}`,
+            ticketType: {
+                defaultValue: {
+                    language: 'es-419',
+                    value: String(evento.tipo || 'Encuentro').toUpperCase()
+                }
+            },
+            barcode: {
+                type: 'QR_CODE',
+                value: JSON.stringify({
+                    tipo: 'evento_checkin',
+                    eventoId: evento.id || evento._id,
+                    usuarioId: usuario.id || usuario._id,
+                    nombre: nombreCompleto
+                }),
+                alternateText: usuario.username || 'JUFRA PERÚ'
+            },
+            ...(hasCoords ? { locations: [{ latitude: lat, longitude: lng }] } : {})
+        };
+
+        const claims = {
+            iss: creds.clientEmail,
+            aud: 'google',
+            typ: 'savetowallet',
+            iat: Math.floor(Date.now() / 1000),
+            payload: {
+                eventTicketClasses: [eventTicketClass],
+                eventTicketObjects: [eventTicketObject]
+            }
+        };
+
+        const token = jwt.sign(claims, creds.privateKey, { algorithm: 'RS256' });
+        return {
+            isConfigured: true,
+            saveUrl: `https://pay.google.com/gp/v/save/${token}`,
+            token
+        };
+    } catch (err) {
+        console.error('⚠️ Error al generar EventTicket de Google Wallet:', err.message);
+        return {
+            isConfigured: false,
+            error: err.message
+        };
+    }
+}
+
 module.exports = {
     generateGoogleWalletSaveUrl,
     syncGoogleWalletObject,
+    pushWalletMessage,
+    broadcastWalletMessage,
+    generateEventTicketSaveUrl,
     buildPassPayload,
     resolveEtapaPass
 };

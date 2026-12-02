@@ -117,6 +117,39 @@ router.get('/web', async (req, res) => {
     }
 });
 
+// @route   GET /api/eventos/:id/wallet-ticket
+// @desc    Generar entrada oficial de Google Wallet (EventTicket) para un evento
+// @access  Private
+router.get('/:id/wallet-ticket', proteger, async (req, res) => {
+    try {
+        const Fraternidad = require('../models/Fraternidad');
+        const { generateEventTicketSaveUrl } = require('../utils/googleWallet');
+
+        const evento = await Evento.findById(req.params.id);
+        if (!evento) {
+            return res.status(404).json({ success: false, message: 'Evento no encontrado' });
+        }
+
+        const usuario = await Usuario.findById(req.usuario._id);
+        const fratId = evento.fraternidadId || evento.fraternidad_id || usuario?.fraternidadId || usuario?.fraternidad_id;
+        const fraternidad = fratId ? await Fraternidad.findById(fratId) : null;
+
+        const ticketResult = generateEventTicketSaveUrl({ evento, usuario, fraternidad });
+
+        res.status(200).json({
+            success: true,
+            ...ticketResult
+        });
+    } catch (error) {
+        console.error('Error generando EventTicket Google Wallet:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Error al generar entrada de Google Wallet',
+            error: error.message
+        });
+    }
+});
+
 // @route   POST /api/eventos
 // @desc    Crear nuevo evento
 // @access  Private (Admin/Consejo)
