@@ -124,7 +124,7 @@ function buildPassPayload({ usuario, fraternidad, issuerId }) {
                 id: 'bienvenida_jufra'
             }
         ],
-        locations: [
+        merchantLocations: [
             {
                 latitude: sedeCoords.lat,
                 longitude: sedeCoords.lng
