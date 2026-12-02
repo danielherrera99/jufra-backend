@@ -351,11 +351,15 @@ router.get('/wallet-pass', require('../middleware/auth').proteger, async (req, r
             fraternidad = await Fraternidad.findById(fratId);
         }
 
-        const { generateGoogleWalletSaveUrl } = require('../utils/googleWallet');
-        const walletResult = generateGoogleWalletSaveUrl({ usuario, fraternidad });
+        const { generateGoogleWalletSaveUrl, syncGoogleWalletObject } = require('../utils/googleWallet');
+        const [syncResult, walletResult] = await Promise.all([
+            syncGoogleWalletObject({ usuario, fraternidad }),
+            Promise.resolve(generateGoogleWalletSaveUrl({ usuario, fraternidad }))
+        ]);
 
         res.status(200).json({
             success: true,
+            synced: Boolean(syncResult?.synced),
             ...walletResult
         });
     } catch (error) {

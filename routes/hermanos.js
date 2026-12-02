@@ -253,6 +253,16 @@ router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res
         // Devolver hermano sin password
         hermano = await Usuario.findById(req.params.id).select('-password');
 
+        // Sincronizar pase de Google Wallet si el hermano ya lo tenía guardado
+        try {
+            const fratIdSync = hermano?.fraternidadId || hermano?.fraternidad_id;
+            const frat = fratIdSync ? await Fraternidad.findById(fratIdSync) : null;
+            const { syncGoogleWalletObject } = require('../utils/googleWallet');
+            await syncGoogleWalletObject({ usuario: hermano, fraternidad: frat });
+        } catch (_) {
+            // No bloquear la actualización del hermano si Google Wallet no está configurado
+        }
+
         res.status(200).json({
             success: true,
             message: 'Hermano actualizado exitosamente',
