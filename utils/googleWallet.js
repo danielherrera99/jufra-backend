@@ -7,7 +7,7 @@ const jwt = require('jsonwebtoken');
 
 // Coordenadas aproximadas por defecto para fraternidades conocidas (para geofencing)
 const COORDENADAS_SEDES = {
-    pomalca: { lat: -6.7705, lng: -79.7745, label: 'Parroquia San Martín de Porres - Pomalca' },
+    pomalca: { lat: -6.769728, lng: -79.773052, label: 'Parroquia María del Perpetuo Socorro - Pomalca' },
     piura: { lat: -5.1945, lng: -80.6328, label: 'Sede JUFRA Piura' },
     cusco: { lat: -13.5167, lng: -71.9789, label: 'Sede JUFRA Cusco' },
     trujillo: { lat: -8.1118, lng: -79.0287, label: 'Sede JUFRA Trujillo' },
