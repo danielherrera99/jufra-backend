@@ -4,23 +4,12 @@ const QuienesSomos = require('../models/QuienesSomos');
 const { proteger, autorizarRoles } = require('../middleware/auth');
 const multer = require('multer');
 const cloudinary = require('cloudinary').v2;
-const { uploadFileToDrive } = require('../utils/drive');
 
-function hasCloudinaryConfig() {
-    return Boolean(
-        process.env.CLOUDINARY_CLOUD_NAME &&
-        process.env.CLOUDINARY_API_KEY &&
-        process.env.CLOUDINARY_API_SECRET
-    );
-}
-
-if (hasCloudinaryConfig()) {
-    cloudinary.config({
-        cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-        api_key: process.env.CLOUDINARY_API_KEY,
-        api_secret: process.env.CLOUDINARY_API_SECRET
-    });
-}
+cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET
+});
 
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -30,30 +19,26 @@ const upload = multer({
 async function uploadMemberPhoto(file) {
     if (!file) return null;
 
-    if (hasCloudinaryConfig()) {
-        return new Promise((resolve, reject) => {
-            const stream = cloudinary.uploader.upload_stream(
-                {
-                    folder: 'jufra_quienes_somos',
-                    resource_type: 'image',
-                    public_id: `miembro-${Date.now()}`
-                },
-                (err, result) => {
-                    if (err) return reject(err);
-                    resolve(result.secure_url || result.url);
-                }
-            );
-            stream.end(file.buffer);
-        });
-    }
+    cloudinary.config({
+        cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+        api_key: process.env.CLOUDINARY_API_KEY,
+        api_secret: process.env.CLOUDINARY_API_SECRET
+    });
 
-    const driveFile = await uploadFileToDrive(
-        file.buffer,
-        `miembro-${Date.now()}-${file.originalname || 'foto.jpg'}`,
-        file.mimetype || 'image/jpeg',
-        'quienes_somos'
-    );
-    return `https://lh3.googleusercontent.com/d/${driveFile.id}`;
+    return new Promise((resolve, reject) => {
+        const stream = cloudinary.uploader.upload_stream(
+            {
+                folder: 'jufra_quienes_somos',
+                resource_type: 'image',
+                public_id: `miembro-${Date.now()}`
+            },
+            (err, result) => {
+                if (err) return reject(err);
+                resolve(result.secure_url || result.url);
+            }
+        );
+        stream.end(file.buffer);
+    });
 }
 
 // @route   GET /api/quienes-somos
