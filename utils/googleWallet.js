@@ -39,8 +39,7 @@ function buildPassPayload({ usuario, fraternidad, issuerId }) {
     const sedeCoords = resolveCoordenadas(fraternidad);
 
     const genericClass = {
-        id: classId,
-        reviewStatus: 'UNDER_REVIEW'
+        id: classId
     };
 
     const qrData = JSON.stringify({
@@ -55,7 +54,7 @@ function buildPassPayload({ usuario, fraternidad, issuerId }) {
         state: 'ACTIVE',
         logo: {
             sourceUri: {
-                uri: 'https://jufrapomalca.vercel.app/tau.png'
+                uri: 'https://jufrapomalca.vercel.app/logo_jufra.png'
             },
             contentDescription: {
                 defaultValue: {
@@ -97,7 +96,7 @@ function buildPassPayload({ usuario, fraternidad, issuerId }) {
             {
                 id: 'etapa',
                 header: 'ETAPA FORMATIVA',
-                body: usuario.etapaFormacion ? usuario.etapaFormacion.toUpperCase().replace('_', ' ') : 'JUFRA'
+                body: (usuario.etapaFormacion || usuario.etapa_formacion) ? String(usuario.etapaFormacion || usuario.etapa_formacion).toUpperCase().replace('_', ' ') : 'JUFRA'
             },
             {
                 id: 'parroquia',
