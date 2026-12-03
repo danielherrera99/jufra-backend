@@ -155,6 +155,18 @@ async function ensureMultiTenantSchema() {
                     // Ignorar si ya existe
                 }
             }
+
+            const actasCols = [
+                'ALTER TABLE actas ADD COLUMN IF NOT EXISTS es_nacional BOOLEAN NOT NULL DEFAULT false',
+                'ALTER TABLE actas ADD COLUMN IF NOT EXISTS lecturas INTEGER NOT NULL DEFAULT 0'
+            ];
+            for (const aSql of actasCols) {
+                try {
+                    await db.raw(aSql);
+                } catch (aErr) {
+                    // Ignorar si ya existe
+                }
+            }
         } catch (err) {
             console.error('⚠️ Error en ensureMultiTenantSchema:', err.message);
             schemaPromise = null;
