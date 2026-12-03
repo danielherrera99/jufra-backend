@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const db = require('../db');
 const Documento = require('../models/Documento');
 const { proteger, autorizarRoles } = require('../middleware/auth');
 const {
@@ -16,6 +17,7 @@ router.get('/', proteger, async (req, res) => {
     try {
         const filtro = buildMultiTenantFilter(req, {}, { allowNational: true });
         const documentos = await Documento.find(filtro)
+            .populate('creadoPor', 'nombre apellido cargo')
             .sort({ titulo: 1 });
 
         res.status(200).json({
@@ -61,11 +63,11 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), upload.single('ar
     try {
         const { titulo, descripcion, tipo, contenido } = req.body;
 
-        // Validar que haya contenido O archivo
-        if (!contenido && !req.file) {
+        // Validar que haya descripción/contenido O archivo
+        if (!contenido && !descripcion && !req.file) {
             return res.status(400).json({
                 success: false,
-                message: 'Debe proporcionar contenido de texto o subir un archivo'
+                message: 'Debe proporcionar una descripción/contenido o subir un archivo'
             });
         }
 
@@ -74,6 +76,7 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), upload.single('ar
             descripcion,
             tipo,
             contenido,
+            lecturas: 0,
             creadoPor: req.usuario._id,
             fraternidadId: resolveTargetFraternidadId(req),
             esNacional: parseEsNacional(req)
@@ -107,7 +110,10 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), upload.single('ar
 // @access  Private
 router.get('/:id', proteger, async (req, res) => {
     try {
-        const documento = await Documento.findById(req.params.id);
+        if (req.query.increment === 'true') {
+            await db('documentos').where('id', req.params.id).increment('lecturas', 1);
+        }
+        const documento = await Documento.findById(req.params.id).populate('creadoPor', 'nombre apellido cargo');
 
         if (!documento) {
             return res.status(404).json({ success: false, message: 'Documento no encontrado' });
@@ -139,9 +145,18 @@ router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), upload.single('
             return res.status(403).json({ success: false, message: 'No tienes permiso para editar este documento' });
         }
 
-        const datosActualizar = { ...req.body };
-        if (req.body.esNacional !== undefined) {
+        const datosActualizar = {};
+        if (req.body.titulo !== undefined) datosActualizar.titulo = req.body.titulo;
+        if (req.body.descripcion !== undefined) datosActualizar.descripcion = req.body.descripcion;
+        if (req.body.tipo !== undefined) datosActualizar.tipo = req.body.tipo;
+        if (req.body.contenido !== undefined) datosActualizar.contenido = req.body.contenido;
+        if (req.body.esNacional !== undefined || req.body.es_nacional !== undefined) {
             datosActualizar.esNacional = parseEsNacional(req);
+        }
+
+        if (req.body.quitarArchivo === 'true') {
+            datosActualizar.archivoUrl = null;
+            datosActualizar.archivoNombre = null;
         }
 
         if (req.file) {

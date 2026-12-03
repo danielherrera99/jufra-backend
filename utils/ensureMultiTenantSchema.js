@@ -167,6 +167,12 @@ async function ensureMultiTenantSchema() {
                     // Ignorar si ya existe
                 }
             }
+
+            try {
+                await db.raw('ALTER TABLE documentos ADD COLUMN IF NOT EXISTS lecturas INTEGER NOT NULL DEFAULT 0');
+            } catch (dErr) {
+                // Ignorar si ya existe
+            }
         } catch (err) {
             console.error('⚠️ Error en ensureMultiTenantSchema:', err.message);
             schemaPromise = null;
