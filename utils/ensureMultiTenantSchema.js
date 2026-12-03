@@ -142,6 +142,19 @@ async function ensureMultiTenantSchema() {
             } catch (uColErr) {
                 // Ignorar si ya existen
             }
+
+            const formacionCols = [
+                "ALTER TABLE formaciones ADD COLUMN IF NOT EXISTS categoria VARCHAR(60) DEFAULT 'carisma'",
+                'ALTER TABLE formaciones ADD COLUMN IF NOT EXISTS autor_nombre VARCHAR(150)',
+                'ALTER TABLE formaciones ADD COLUMN IF NOT EXISTS lecturas INTEGER NOT NULL DEFAULT 0'
+            ];
+            for (const fSql of formacionCols) {
+                try {
+                    await db.raw(fSql);
+                } catch (fErr) {
+                    // Ignorar si ya existe
+                }
+            }
         } catch (err) {
             console.error('⚠️ Error en ensureMultiTenantSchema:', err.message);
             schemaPromise = null;
