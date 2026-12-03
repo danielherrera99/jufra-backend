@@ -2,22 +2,28 @@ const express = require('express');
 const router = express.Router();
 const Finanza = require('../models/Finanza');
 const { proteger, autorizarRoles } = require('../middleware/auth');
+const {
+    buildMultiTenantFilter,
+    resolveTargetFraternidadId,
+    parseEsNacional,
+    canAccessItem,
+    canModifyItem
+} = require('../utils/multiTenantFilter');
+const { sanitizeDateField } = require('../utils/syncHermanoUsuario');
+
+const CATEGORIA_LABELS = {
+    diezmo: 'Aporte Fraterno',
+    donacion: 'Donación',
+    actividad: 'Actividades Pro-Fondos',
+    compras: 'Compras',
+    servicios: 'Servicios',
+    otros: 'Otros'
+};
 
 // Obtener todas las finanzas y el balance
 router.get('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
     try {
-        const filtro = {};
-        const esSuperAdmin = req.usuario.rol === 'superadmin' || req.usuario.rol === 'admin_nacional';
-        if (esSuperAdmin) {
-            if (req.query.fraternidadId) {
-                filtro.fraternidadId = req.query.fraternidadId;
-            }
-        } else {
-            const fratId = req.usuario.fraternidadId || req.usuario.fraternidad_id;
-            if (fratId) {
-                filtro.fraternidadId = fratId;
-            }
-        }
+        const filtro = buildMultiTenantFilter(req, {}, { allowNational: true });
 
         const transacciones = await Finanza.find(filtro).sort({ fecha: -1, created_at: -1 }).populate('registradoPor');
 
@@ -25,10 +31,11 @@ router.get('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) =
         let egresosTotales = 0;
 
         transacciones.forEach(t => {
+            const val = parseFloat(t.monto) || 0;
             if (t.tipo === 'ingreso') {
-                ingresosTotales += parseFloat(t.monto);
+                ingresosTotales += val;
             } else if (t.tipo === 'egreso') {
-                egresosTotales += parseFloat(t.monto);
+                egresosTotales += val;
             }
         });
 
@@ -52,18 +59,7 @@ router.get('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) =
 // Exportar a Excel
 router.get('/exportar/excel', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
     try {
-        const filtro = {};
-        const esSuperAdmin = req.usuario.rol === 'superadmin' || req.usuario.rol === 'admin_nacional';
-        if (esSuperAdmin) {
-            if (req.query.fraternidadId) {
-                filtro.fraternidadId = req.query.fraternidadId;
-            }
-        } else {
-            const fratId = req.usuario.fraternidadId || req.usuario.fraternidad_id;
-            if (fratId) {
-                filtro.fraternidadId = fratId;
-            }
-        }
+        const filtro = buildMultiTenantFilter(req, {}, { allowNational: true });
 
         const transacciones = await Finanza.find(filtro).sort({ fecha: -1, created_at: -1 }).populate('registradoPor');
         
@@ -74,7 +70,7 @@ router.get('/exportar/excel', proteger, autorizarRoles('admin', 'consejo'), asyn
         worksheet.columns = [
             { header: 'Fecha', key: 'fecha', width: 15 },
             { header: 'Tipo', key: 'tipo', width: 10 },
-            { header: 'Categoría', key: 'categoria', width: 15 },
+            { header: 'Categoría', key: 'categoria', width: 24 },
             { header: 'Descripción', key: 'descripcion', width: 40 },
             { header: 'Monto (S/)', key: 'monto', width: 15 },
             { header: 'Registrado Por', key: 'registrado', width: 25 },
@@ -93,17 +89,18 @@ router.get('/exportar/excel', proteger, autorizarRoles('admin', 'consejo'), asyn
 
         transacciones.forEach(t => {
             const dateStr = t.fecha ? new Date(t.fecha).toLocaleDateString('es-PE') : '';
+            const val = parseFloat(t.monto) || 0;
             worksheet.addRow({
                 fecha: dateStr,
                 tipo: t.tipo === 'ingreso' ? 'Ingreso' : 'Egreso',
-                categoria: t.categoria,
+                categoria: CATEGORIA_LABELS[t.categoria] || t.categoria,
                 descripcion: t.descripcion,
-                monto: parseFloat(t.monto),
+                monto: val,
                 registrado: t.registradoPor ? t.registradoPor.nombreCompleto : 'Desconocido'
             });
 
-            if (t.tipo === 'ingreso') ingresos += parseFloat(t.monto);
-            else egresos += parseFloat(t.monto);
+            if (t.tipo === 'ingreso') ingresos += val;
+            else egresos += val;
         });
 
         // Fila de total
@@ -130,6 +127,9 @@ router.get('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res
         if (!transaccion) {
             return res.status(404).json({ success: false, message: 'Registro no encontrado' });
         }
+        if (!canAccessItem(req, transaccion, { allowNational: true })) {
+            return res.status(403).json({ success: false, message: 'No tienes permiso para ver este registro' });
+        }
         res.json({ success: true, data: transaccion });
     } catch (error) {
         console.error('Error al obtener finanza por ID:', error);
@@ -140,26 +140,26 @@ router.get('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res
 // Crear un nuevo registro financiero
 router.post('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
     try {
-        const { tipo, monto, fecha, descripcion, categoria, comprobante_url } = req.body;
+        const { tipo, monto, fecha, descripcion, categoria, comprobante_url, comprobanteUrl } = req.body;
         
-        if (!tipo || !monto || !descripcion) {
+        if (!tipo || monto === undefined || monto === '' || !descripcion) {
             return res.status(400).json({ success: false, message: 'Faltan campos obligatorios' });
         }
 
-        const esSuperAdmin = req.usuario.rol === 'superadmin' || req.usuario.rol === 'admin_nacional';
-        const targetFraternidadId = (esSuperAdmin && req.body.fraternidadId)
-            ? req.body.fraternidadId
-            : (req.usuario.fraternidadId || req.usuario.fraternidad_id);
+        const parsedFecha = fecha ? (sanitizeDateField(fecha) || new Date()) : new Date();
+        const targetFraternidadId = resolveTargetFraternidadId(req);
+        const esNacional = parseEsNacional(req);
 
         const nuevaFinanza = await Finanza.create({
             tipo,
-            monto,
-            fecha: fecha || new Date(),
-            descripcion,
+            monto: parseFloat(monto),
+            fecha: parsedFecha,
+            descripcion: String(descripcion).trim(),
             categoria: categoria || 'otros',
-            comprobante_url: comprobante_url || null,
+            comprobante_url: (comprobante_url ?? comprobanteUrl) || null,
             registrado_por: req.usuario.id,
-            fraternidadId: targetFraternidadId
+            fraternidadId: targetFraternidadId,
+            esNacional
         });
 
         const transaccionCompletada = await Finanza.findById(nuevaFinanza.id).populate('registradoPor');
@@ -172,24 +172,32 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) 
 });
 
 // Actualizar un registro financiero
-router.put('/:id', proteger, autorizarRoles('admin'), async (req, res) => {
+router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
     try {
-        const { tipo, monto, fecha, descripcion, categoria, comprobante_url } = req.body;
+        const { tipo, monto, fecha, descripcion, categoria, comprobante_url, comprobanteUrl } = req.body;
         
-        let transaccion = await Finanza.findById(req.params.id);
+        const transaccion = await Finanza.findById(req.params.id);
         if (!transaccion) {
             return res.status(404).json({ success: false, message: 'Registro no encontrado' });
         }
+        if (!canModifyItem(req, transaccion)) {
+            return res.status(403).json({ success: false, message: 'No tienes permiso para editar este registro' });
+        }
 
+        const rawComprobante = comprobante_url !== undefined ? comprobante_url : comprobanteUrl;
         const datosActualizados = {
             tipo: tipo || transaccion.tipo,
-            monto: monto !== undefined ? monto : transaccion.monto,
-            fecha: fecha || transaccion.fecha,
-            descripcion: descripcion || transaccion.descripcion,
+            monto: monto !== undefined && monto !== '' ? parseFloat(monto) : transaccion.monto,
+            fecha: fecha !== undefined ? (sanitizeDateField(fecha) || transaccion.fecha) : transaccion.fecha,
+            descripcion: descripcion !== undefined ? String(descripcion).trim() : transaccion.descripcion,
             categoria: categoria || transaccion.categoria,
-            comprobante_url: comprobante_url !== undefined ? comprobante_url : transaccion.comprobante_url,
+            comprobante_url: rawComprobante !== undefined ? (rawComprobante || null) : transaccion.comprobante_url,
             updatedAt: new Date()
         };
+
+        if (req.body.esNacional !== undefined || req.body.es_nacional !== undefined) {
+            datosActualizados.esNacional = parseEsNacional(req);
+        }
 
         const transaccionActualizada = await Finanza.findByIdAndUpdate(req.params.id, datosActualizados);
         const transaccionCompletada = await Finanza.findById(transaccionActualizada.id).populate('registradoPor');
@@ -202,11 +210,14 @@ router.put('/:id', proteger, autorizarRoles('admin'), async (req, res) => {
 });
 
 // Eliminar un registro financiero
-router.delete('/:id', proteger, autorizarRoles('admin'), async (req, res) => {
+router.delete('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
     try {
         const transaccion = await Finanza.findById(req.params.id);
         if (!transaccion) {
             return res.status(404).json({ success: false, message: 'Registro no encontrado' });
+        }
+        if (!canModifyItem(req, transaccion)) {
+            return res.status(403).json({ success: false, message: 'No tienes permiso para eliminar este registro' });
         }
 
         await Finanza.findByIdAndDelete(req.params.id);

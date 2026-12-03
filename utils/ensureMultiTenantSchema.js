@@ -55,7 +55,8 @@ async function ensureMultiTenantSchema() {
                 'documentos',
                 'galeria',
                 'anuncios',
-                'eventos'
+                'eventos',
+                'finanzas'
             ];
 
             for (const t of tablesWithNacional) {
