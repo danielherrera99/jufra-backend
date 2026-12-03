@@ -115,6 +115,61 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), upload.single('im
     }
 });
 
+// @route   PUT /api/servicios/:id
+// @desc    Actualizar oportunidad de servicio
+// @access  Private (Admin/Consejo)
+router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), upload.single('imagen'), async (req, res) => {
+    try {
+        const existente = await Servicio.findById(req.params.id);
+        if (!existente) {
+            return res.status(404).json({ success: false, message: 'Servicio no encontrado' });
+        }
+        if (!canModifyItem(req, existente)) {
+            return res.status(403).json({ success: false, message: 'No tienes permiso para editar este servicio' });
+        }
+
+        const camposActualizar = {};
+        if (req.body.titulo !== undefined) camposActualizar.titulo = req.body.titulo;
+        if (req.body.descripcion !== undefined) camposActualizar.descripcion = req.body.descripcion;
+        if (req.body.fecha !== undefined) camposActualizar.fecha = req.body.fecha;
+        if (req.body.lugar !== undefined) camposActualizar.lugar = req.body.lugar;
+        if (req.body.cupoMaximo !== undefined) {
+            camposActualizar.cupoMaximo = parseInt(req.body.cupoMaximo, 10) || 0;
+        }
+        if (req.body.esNacional !== undefined || req.body.es_nacional !== undefined) {
+            camposActualizar.esNacional = parseEsNacional(req);
+        }
+        if (req.file) {
+            camposActualizar.imagen = req.file.path;
+        }
+        if (req.body.lat && req.body.lng) {
+            camposActualizar.ubicacion = {
+                lat: parseFloat(req.body.lat),
+                lng: parseFloat(req.body.lng)
+            };
+        }
+
+        const servicio = await Servicio.findByIdAndUpdate(req.params.id, camposActualizar, {
+            new: true,
+            runValidators: true
+        });
+
+        const servicioDoc = await Servicio.findById(servicio._id || req.params.id).populate('participantes', 'nombre apellido foto');
+
+        res.status(200).json({
+            success: true,
+            message: 'Servicio actualizado correctamente',
+            servicio: servicioDoc || servicio
+        });
+    } catch (error) {
+        console.error('Error actualizando servicio:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Error al actualizar servicio'
+        });
+    }
+});
+
 // @route   PUT /api/servicios/:id/participar
 // @desc    Inscribirse o desinscribirse de un servicio
 // @access  Private
