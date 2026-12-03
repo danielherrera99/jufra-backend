@@ -161,7 +161,7 @@ router.post('/registro', [
         const rawEmail = email && String(email).trim() !== '' ? String(email).trim() : (existingHist?.email || '');
         const finalEmail = rawEmail ? String(rawEmail).trim().toLowerCase() : undefined;
         const finalTelefono = (telefono && String(telefono).trim()) || existingHist?.telefono || '';
-        const finalFechaNac = sanitizeDateField(fechaNacimiento || existingHist?.fecha_nacimiento) || null;
+        const finalFechaNac = sanitizeDateField(fechaNacimiento) || sanitizeDateField(existingHist?.fecha_nacimiento) || null;
 
         // Verificar si username o email ya existen en usuarios
         const existingUserByUsername = await db('usuarios')

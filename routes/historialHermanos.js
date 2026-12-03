@@ -210,7 +210,7 @@ router.get('/buscar-dni/:dni', async (req, res) => {
                 apellidoMaterno: row.apellido_materno || '',
                 email: row.email || '',
                 telefono: row.telefono || '',
-                fechaNacimiento: row.fecha_nacimiento ? String(row.fecha_nacimiento).slice(0, 10) : '',
+                fechaNacimiento: row.fecha_nacimiento ? (sanitizeDateField(row.fecha_nacimiento) || '') : '',
                 fraternidadId: row.fraternidad_id || ''
             }
         });
@@ -297,7 +297,7 @@ router.get('/exportar', proteger, autorizarRoles('admin', 'consejo'), async (req
         headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
         headerRow.height = 24;
 
-        const fmtDate = (val) => (val ? String(val).slice(0, 10) : '');
+        const fmtDate = (val) => sanitizeDateField(val) || '';
 
         items.forEach((h) => {
             const cuentaEstado = !h.tieneCuenta

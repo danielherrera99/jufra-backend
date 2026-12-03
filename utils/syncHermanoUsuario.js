@@ -41,8 +41,23 @@ function cleanDni(dni) {
 function sanitizeDateField(val) {
     if (val === undefined) return undefined;
     if (val === null || String(val).trim() === '') return null;
-    const match = String(val).match(/^(\d{4}-\d{2}-\d{2})/);
-    return match ? match[1] : val;
+    if (val instanceof Date) {
+        if (Number.isNaN(val.getTime())) return null;
+        const y = val.getFullYear();
+        const m = String(val.getMonth() + 1).padStart(2, '0');
+        const d = String(val.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    }
+    const str = String(val).trim();
+    const match = str.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (match) return match[1];
+    // Reject truncated/invalid date strings (e.g. "Fri Oct 01") instead of sending invalid SQL date
+    if (/^[A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}$/.test(str)) return null;
+    const parsed = new Date(str);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getFullYear() >= 1900) {
+        return parsed.toISOString().slice(0, 10);
+    }
+    return null;
 }
 
 /**
