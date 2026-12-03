@@ -5,9 +5,35 @@ const PrestamoInventario = require('../models/PrestamoInventario');
 const Usuario = require('../models/Usuario');
 const db = require('../db');
 const { proteger, autorizarRoles } = require('../middleware/auth');
+const {
+    isSuperAdmin,
+    isAllFilter,
+    getUserFraternidadId,
+    resolveTargetFraternidadId,
+    parseEsNacional,
+    canAccessItem,
+    canModifyItem
+} = require('../utils/multiTenantFilter');
+const { sanitizeDateField } = require('../utils/syncHermanoUsuario');
 
 // Solo administradores pueden gestionar el inventario
 const soloAdmin = [proteger, autorizarRoles('admin')];
+
+function resolveScopedFraternidad(req) {
+    if (isSuperAdmin(req.usuario)) {
+        const qFrat = req.query?.fraternidadId || req.query?.fraternidad_id;
+        return isAllFilter(qFrat) ? null : qFrat;
+    }
+    return getUserFraternidadId(req.usuario);
+}
+
+function applyInventarioScope(query, fratId, alias = '') {
+    if (!fratId) return query;
+    const prefix = alias ? `${alias}.` : '';
+    return query.where(function () {
+        this.where(`${prefix}fraternidad_id`, fratId).orWhere(`${prefix}es_nacional`, true);
+    });
+}
 
 // @route   GET /api/inventario
 // @desc    Obtener lista de artículos del inventario con sus préstamos activos y estadísticas
@@ -15,20 +41,9 @@ const soloAdmin = [proteger, autorizarRoles('admin')];
 router.get('/', soloAdmin, async (req, res) => {
     try {
         const { categoria, estado, busqueda } = req.query;
+        const fratId = resolveScopedFraternidad(req);
 
-        // Filtro Multi-Tenant
-        let fratId = null;
-        const esSuperAdmin = req.usuario.rol === 'superadmin' || req.usuario.rol === 'admin_nacional';
-        if (esSuperAdmin) {
-            fratId = req.query.fraternidadId || null;
-        } else {
-            fratId = req.usuario.fraternidadId || req.usuario.fraternidad_id;
-        }
-
-        let query = db('inventario');
-        if (fratId) {
-            query = query.where('fraternidad_id', fratId);
-        }
+        let query = applyInventarioScope(db('inventario'), fratId);
         if (categoria && categoria !== 'todos') {
             query = query.where('categoria', categoria);
         }
@@ -37,7 +52,7 @@ router.get('/', soloAdmin, async (req, res) => {
         }
         if (busqueda && busqueda.trim()) {
             const term = `%${busqueda.trim()}%`;
-            query = query.where(function() {
+            query = query.where(function () {
                 this.where('nombre', 'ilike', term)
                     .orWhere('codigo', 'ilike', term)
                     .orWhere('ubicacion', 'ilike', term);
@@ -45,13 +60,11 @@ router.get('/', soloAdmin, async (req, res) => {
         }
 
         const rows = await query.orderBy('created_at', 'desc');
-
-        // Mapear objetos Mongoose
         const articulos = rows.map(r => Inventario.fromPostgres(r));
 
         // Obtener préstamos activos para los artículos prestados
         const articulosPrestadosIds = articulos.filter(a => a.estado === 'prestado').map(a => a.id);
-        let prestamosActivosMap = new Map();
+        const prestamosActivosMap = new Map();
 
         if (articulosPrestadosIds.length > 0) {
             const prestamosActivos = await db('prestamos_inventario')
@@ -80,28 +93,39 @@ router.get('/', soloAdmin, async (req, res) => {
             }
         }
 
-        // Adjuntar préstamo activo si existe
         for (const a of articulos) {
             a.prestamoActivo = prestamosActivosMap.get(a.id) || null;
         }
 
         // Métricas rápidas
-        let queryCount = db('inventario');
-        if (fratId) queryCount = queryCount.where('fraternidad_id', fratId);
-        const todosArticulos = await queryCount.select('id', 'estado');
+        const todosArticulos = await applyInventarioScope(db('inventario'), fratId).select('id', 'estado');
+        const todayYmd = new Date().toISOString().split('T')[0];
 
-        let queryAtrasados = db('prestamos_inventario')
-            .where('estado', 'activo')
-            .where('fecha_devolucion_esperada', '<', new Date().toISOString().split('T')[0]);
-        if (fratId) queryAtrasados = queryAtrasados.where('fraternidad_id', fratId);
-        const countAtrasadosRes = await queryAtrasados.count('id as count').first();
+        const countAtrasadosRes = await applyInventarioScope(
+            db('prestamos_inventario as p').join('inventario as i', 'p.articulo_id', 'i.id'),
+            fratId,
+            'i'
+        )
+            .where('p.estado', 'activo')
+            .where('p.fecha_devolucion_esperada', '<', todayYmd)
+            .count('p.id as count')
+            .first();
+
+        const countHistorialRes = await applyInventarioScope(
+            db('prestamos_inventario as p').join('inventario as i', 'p.articulo_id', 'i.id'),
+            fratId,
+            'i'
+        )
+            .count('p.id as count')
+            .first();
 
         const stats = {
             total: todosArticulos.length,
             disponibles: todosArticulos.filter(a => a.estado === 'disponible').length,
             prestados: todosArticulos.filter(a => a.estado === 'prestado').length,
             mantenimiento: todosArticulos.filter(a => a.estado === 'mantenimiento').length,
-            atrasados: parseInt(countAtrasadosRes?.count || 0)
+            atrasados: parseInt(countAtrasadosRes?.count || 0),
+            totalPrestamos: parseInt(countHistorialRes?.count || 0)
         };
 
         res.status(200).json({
@@ -121,15 +145,14 @@ router.get('/', soloAdmin, async (req, res) => {
 // @access  Private (Admin)
 router.post('/', soloAdmin, async (req, res) => {
     try {
-        const { nombre, categoria, codigo, descripcion, ubicacion, foto } = req.body;
+        const { nombre, categoria, codigo, descripcion, ubicacion, foto, estado } = req.body;
 
         if (!nombre || !nombre.trim()) {
             return res.status(400).json({ success: false, message: 'El nombre del artículo es obligatorio.' });
         }
 
-        const fratId = req.usuario.rol === 'superadmin' && req.body.fraternidadId
-            ? req.body.fraternidadId
-            : (req.usuario.fraternidadId || req.usuario.fraternidad_id);
+        const estadosValidos = ['disponible', 'prestado', 'mantenimiento'];
+        const estadoFinal = estadosValidos.includes(estado) ? estado : 'disponible';
 
         const nuevoArticulo = await Inventario.create({
             nombre: nombre.trim(),
@@ -138,9 +161,10 @@ router.post('/', soloAdmin, async (req, res) => {
             descripcion: descripcion || '',
             ubicacion: ubicacion || '',
             foto: foto || null,
-            estado: 'disponible',
-            fraternidadId: fratId,
-            creadoPor: req.usuario._id
+            estado: estadoFinal,
+            fraternidadId: resolveTargetFraternidadId(req),
+            esNacional: parseEsNacional(req),
+            creadoPor: req.usuario.id || req.usuario._id
         });
 
         res.status(201).json({
@@ -166,8 +190,11 @@ router.put('/:id', soloAdmin, async (req, res) => {
         if (!articulo) {
             return res.status(404).json({ success: false, message: 'Artículo no encontrado.' });
         }
+        if (!canModifyItem(req, articulo)) {
+            return res.status(403).json({ success: false, message: 'No tienes permiso para editar este artículo.' });
+        }
 
-        const actualizado = await Inventario.findByIdAndUpdate(id, {
+        const datosActualizados = {
             nombre: nombre ? nombre.trim() : articulo.nombre,
             categoria: categoria || articulo.categoria,
             codigo: codigo !== undefined ? (codigo ? codigo.trim() : null) : articulo.codigo,
@@ -176,7 +203,13 @@ router.put('/:id', soloAdmin, async (req, res) => {
             estado: estado || articulo.estado,
             foto: foto !== undefined ? foto : articulo.foto,
             updatedAt: new Date()
-        });
+        };
+
+        if (req.body.esNacional !== undefined || req.body.es_nacional !== undefined) {
+            datosActualizados.esNacional = parseEsNacional(req);
+        }
+
+        const actualizado = await Inventario.findByIdAndUpdate(id, datosActualizados);
 
         res.status(200).json({
             success: true,
@@ -198,6 +231,9 @@ router.delete('/:id', soloAdmin, async (req, res) => {
         const articulo = await Inventario.findById(id);
         if (!articulo) {
             return res.status(404).json({ success: false, message: 'Artículo no encontrado.' });
+        }
+        if (!canModifyItem(req, articulo)) {
+            return res.status(403).json({ success: false, message: 'No tienes permiso para eliminar este artículo.' });
         }
 
         await Inventario.findByIdAndDelete(id);
@@ -224,6 +260,9 @@ router.post('/:id/prestar', soloAdmin, async (req, res) => {
         if (!articulo) {
             return res.status(404).json({ success: false, message: 'Artículo no encontrado.' });
         }
+        if (!canAccessItem(req, articulo, { allowNational: true })) {
+            return res.status(403).json({ success: false, message: 'No tienes acceso a este artículo.' });
+        }
 
         if (articulo.estado === 'prestado') {
             return res.status(400).json({ success: false, message: 'El artículo ya se encuentra prestado actualmente.' });
@@ -244,23 +283,22 @@ router.post('/:id/prestar', soloAdmin, async (req, res) => {
             return res.status(400).json({ success: false, message: 'Debes indicar el hermano o persona que recibe el préstamo.' });
         }
 
-        const fratId = articulo.fraternidadId || articulo.fraternidad_id;
+        const fratId = articulo.fraternidadId || articulo.fraternidad_id || getUserFraternidadId(req.usuario);
+        const parsedFechaDev = fechaDevolucionEsperada ? sanitizeDateField(fechaDevolucionEsperada) : null;
 
-        // 1. Crear registro de préstamo
         const nuevoPrestamo = await PrestamoInventario.create({
             articuloId: id,
             fraternidadId: fratId,
             usuarioId: usuarioId || null,
-            nombrePersona: nombrePrestamo || 'Hermano',
+            nombrePersona: String(nombrePrestamo || 'Hermano').trim(),
             telefonoContacto: telefono || '',
             fechaPrestamo: new Date(),
-            fechaDevolucionEsperada: fechaDevolucionEsperada || null,
+            fechaDevolucionEsperada: parsedFechaDev,
             estado: 'activo',
             observacionesPrestamo: observacionesPrestamo || '',
-            registradoPor: req.usuario._id
+            registradoPor: req.usuario.id || req.usuario._id
         });
 
-        // 2. Actualizar estado del artículo a "prestado"
         await Inventario.findByIdAndUpdate(id, {
             estado: 'prestado',
             updatedAt: new Date()
@@ -289,8 +327,10 @@ router.post('/:id/devolver', soloAdmin, async (req, res) => {
         if (!articulo) {
             return res.status(404).json({ success: false, message: 'Artículo no encontrado.' });
         }
+        if (!canAccessItem(req, articulo, { allowNational: true })) {
+            return res.status(403).json({ success: false, message: 'No tienes acceso a este artículo.' });
+        }
 
-        // 1. Buscar el préstamo activo
         const prestamoActivo = await db('prestamos_inventario')
             .where('articulo_id', id)
             .where('estado', 'activo')
@@ -308,7 +348,6 @@ router.post('/:id/devolver', soloAdmin, async (req, res) => {
                 });
         }
 
-        // 2. Regresar artículo a estado disponible
         const articuloActualizado = await Inventario.findByIdAndUpdate(id, {
             estado: 'disponible',
             updatedAt: new Date()
@@ -330,34 +369,27 @@ router.post('/:id/devolver', soloAdmin, async (req, res) => {
 // @access  Private (Admin)
 router.get('/prestamos/historial', soloAdmin, async (req, res) => {
     try {
-        let fratId = null;
-        const esSuperAdmin = req.usuario.rol === 'superadmin' || req.usuario.rol === 'admin_nacional';
-        if (esSuperAdmin) {
-            fratId = req.query.fraternidadId || null;
-        } else {
-            fratId = req.usuario.fraternidadId || req.usuario.fraternidad_id;
-        }
+        const fratId = resolveScopedFraternidad(req);
 
-        let query = db('prestamos_inventario as p')
-            .join('inventario as i', 'p.articulo_id', 'i.id')
-            .leftJoin('usuarios as u', 'p.usuario_id', 'u.id')
-            .leftJoin('usuarios as reg', 'p.registrado_por', 'reg.id')
-            .select(
-                'p.*',
-                'i.nombre as articulo_nombre',
-                'i.categoria as articulo_categoria',
-                'i.codigo as articulo_codigo',
-                'i.foto_url as articulo_foto',
-                'u.nombre as usuario_nombre',
-                'u.apellido as usuario_apellido',
-                'u.foto_url as usuario_foto',
-                'reg.nombre as registrador_nombre',
-                'reg.apellido as registrador_apellido'
-            );
-
-        if (fratId) {
-            query = query.where('p.fraternidad_id', fratId);
-        }
+        let query = applyInventarioScope(
+            db('prestamos_inventario as p')
+                .join('inventario as i', 'p.articulo_id', 'i.id')
+                .leftJoin('usuarios as u', 'p.usuario_id', 'u.id')
+                .leftJoin('usuarios as reg', 'p.registrado_por', 'reg.id'),
+            fratId,
+            'i'
+        ).select(
+            'p.*',
+            'i.nombre as articulo_nombre',
+            'i.categoria as articulo_categoria',
+            'i.codigo as articulo_codigo',
+            'i.foto_url as articulo_foto',
+            'u.nombre as usuario_nombre',
+            'u.apellido as usuario_apellido',
+            'u.foto_url as usuario_foto',
+            'reg.nombre as registrador_nombre',
+            'reg.apellido as registrador_apellido'
+        );
 
         const rows = await query.orderBy('p.fecha_prestamo', 'desc').limit(100);
 
