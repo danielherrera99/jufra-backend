@@ -86,8 +86,8 @@ router.get('/admin/todas', proteger, autorizarRoles('admin', 'consejo'), async (
 
         const mensajes = await Mensaje.find()
             .sort({ createdAt: -1 })
-            .populate('remitente', 'nombre apellido foto cargo')
-            .populate('destinatario', 'nombre apellido foto cargo');
+            .populate('remitente', 'nombre apellido foto cargo rol fraternidadId')
+            .populate('destinatario', 'nombre apellido foto cargo rol fraternidadId');
 
         const conversacionesMap = new Map();
 
