@@ -177,6 +177,12 @@ async function ensureMultiTenantSchema() {
             }
 
             try {
+                await db.raw('ALTER TABLE galeria ADD COLUMN IF NOT EXISTS vistas INTEGER NOT NULL DEFAULT 0');
+            } catch (gErr) {
+                // Ignorar si ya existe
+            }
+
+            try {
                 await db.raw("ALTER TABLE web_config ADD COLUMN IF NOT EXISTS hero_estilo VARCHAR(30) NOT NULL DEFAULT 'carrusel'");
             } catch (wcErr) {
                 // Ignorar si ya existe

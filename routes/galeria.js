@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const db = require('../db');
 const Galeria = require('../models/Galeria');
 const { proteger, autorizarRoles } = require('../middleware/auth');
 const {
@@ -8,8 +9,8 @@ const {
     parseEsNacional,
     canModifyItem
 } = require('../utils/multiTenantFilter');
+const { sanitizeDateField } = require('../utils/syncHermanoUsuario');
 const multer = require('multer');
-const path = require('path');
 const cloudinary = require('cloudinary').v2;
 const { CloudinaryStorage } = require('multer-storage-cloudinary');
 
@@ -50,7 +51,7 @@ router.get('/', async (req, res) => {
     try {
         const filtro = buildMultiTenantFilter(req, {}, { allowNational: true });
         const galeria = await Galeria.find(filtro)
-            .sort({ fecha: -1 })
+            .sort({ fecha: -1, created_at: -1 })
             .populate('subidoPor', 'nombre apellido');
 
         res.status(200).json({
@@ -68,44 +69,126 @@ router.get('/', async (req, res) => {
 });
 
 // @route   POST /api/galeria
-// @desc    Subir foto o video
+// @desc    Subir foto, video o recuerdo con portada franciscana
 // @access  Private (Admin/Consejo)
 router.post('/', proteger, autorizarRoles('admin', 'consejo'), upload.single('archivo'), async (req, res) => {
     try {
-        if (!req.file) {
+        const { titulo, descripcion, fecha, categoria } = req.body;
+        if (!titulo || !titulo.trim()) {
             return res.status(400).json({
                 success: false,
-                message: 'Por favor sube una imagen o video'
+                message: 'El título del recuerdo es obligatorio'
             });
         }
 
-        const { titulo, descripcion, fecha, categoria } = req.body;
-        const tipoArchivo = req.file.mimetype.startsWith('video/') ? 'video' : 'imagen';
-        const archivoUrl = req.file.path;
+        const hasFile = Boolean(req.file);
+        const tipoArchivo = hasFile
+            ? (req.file.mimetype.startsWith('video/') ? 'video' : 'imagen')
+            : 'portada';
+        const archivoUrl = hasFile ? req.file.path : null;
+        const parsedFecha = fecha ? (sanitizeDateField(fecha) || new Date()) : new Date();
 
         const item = await Galeria.create({
-            titulo,
-            descripcion,
-            fecha: fecha || new Date(),
+            titulo: titulo.trim(),
+            descripcion: descripcion || '',
+            fecha: parsedFecha,
             categoria: categoria || 'general',
             archivoUrl,
             tipoArchivo,
-            subidoPor: req.usuario._id,
+            vistas: 0,
+            subidoPor: req.usuario.id || req.usuario._id,
             fraternidadId: resolveTargetFraternidadId(req),
             esNacional: parseEsNacional(req)
         });
 
         res.status(201).json({
             success: true,
-            message: 'Archivo subido correctamente',
+            message: 'Recuerdo guardado correctamente',
             item
         });
     } catch (error) {
         console.error(error);
         res.status(500).json({
             success: false,
-            message: 'Error al subir archivo'
+            message: 'Error al guardar recuerdo'
         });
+    }
+});
+
+// @route   PUT /api/galeria/:id
+// @desc    Actualizar un recuerdo de la galería
+// @access  Private (Admin/Consejo)
+router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), upload.single('archivo'), async (req, res) => {
+    try {
+        const existente = await Galeria.findById(req.params.id);
+        if (!existente) {
+            return res.status(404).json({ success: false, message: 'Recuerdo no encontrado' });
+        }
+        if (!canModifyItem(req, existente)) {
+            return res.status(403).json({ success: false, message: 'No tienes permiso para editar este recuerdo' });
+        }
+
+        const datosActualizar = {
+            updatedAt: new Date()
+        };
+        if (req.body.titulo !== undefined && req.body.titulo.trim()) {
+            datosActualizar.titulo = req.body.titulo.trim();
+        }
+        if (req.body.descripcion !== undefined) datosActualizar.descripcion = req.body.descripcion;
+        if (req.body.categoria !== undefined) datosActualizar.categoria = req.body.categoria;
+        if (req.body.fecha !== undefined) {
+            datosActualizar.fecha = sanitizeDateField(req.body.fecha) || existente.fecha;
+        }
+        if (req.body.esNacional !== undefined || req.body.es_nacional !== undefined) {
+            datosActualizar.esNacional = parseEsNacional(req);
+        }
+
+        if (req.body.quitarArchivo === 'true') {
+            datosActualizar.archivoUrl = null;
+            datosActualizar.tipoArchivo = 'portada';
+        }
+
+        if (req.file) {
+            datosActualizar.archivoUrl = req.file.path;
+            datosActualizar.tipoArchivo = req.file.mimetype.startsWith('video/') ? 'video' : 'imagen';
+        }
+
+        const item = await Galeria.findByIdAndUpdate(req.params.id, datosActualizar);
+        res.status(200).json({
+            success: true,
+            message: 'Recuerdo actualizado correctamente',
+            item
+        });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            success: false,
+            message: 'Error al actualizar recuerdo'
+        });
+    }
+});
+
+// @route   POST /api/galeria/:id/vista
+// @desc    Incrementar contador de vistas de un recuerdo
+// @access  Private
+router.post('/:id/vista', proteger, async (req, res) => {
+    try {
+        const updated = await db('galeria')
+            .where('id', req.params.id)
+            .increment('vistas', 1)
+            .returning(['id', 'vistas']);
+
+        if (!updated || updated.length === 0) {
+            return res.status(404).json({ success: false, message: 'Recuerdo no encontrado' });
+        }
+
+        res.status(200).json({
+            success: true,
+            vistas: updated[0].vistas
+        });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ success: false, message: 'Error al registrar vista' });
     }
 });
 
@@ -122,13 +205,6 @@ router.delete('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, 
         if (!canModifyItem(req, item)) {
             return res.status(403).json({ success: false, message: 'No tienes permiso para eliminar este archivo' });
         }
-
-        // Eliminar archivo físico (opcional, pero recomendado)
-        // const filename = item.archivoUrl.split('/').pop();
-        // const filePath = path.join(__dirname, '../uploads/galeria', filename);
-        // if (fs.existsSync(filePath)) {
-        //     fs.unlinkSync(filePath);
-        // }
 
         await item.deleteOne();
 
