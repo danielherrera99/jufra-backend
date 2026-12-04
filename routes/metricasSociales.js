@@ -6,7 +6,16 @@ const PublicacionSocial = require('../models/PublicacionSocial');
 // Obtener todas las métricas sociales
 router.get('/', async (req, res) => {
     try {
-        const metricas = await MetricaSocial.find().sort({ fecha: 1 });
+        const db = require('../db');
+        const [metricas, countRows] = await Promise.all([
+            MetricaSocial.find().sort({ fecha: 1 }),
+            db('publicaciones_sociales').select('plataforma').count('id as total').groupBy('plataforma')
+        ]);
+
+        const counts = { tiktok: 0, instagram: 0, youtube: 0, facebook: 0 };
+        for (const r of countRows || []) {
+            if (r.plataforma) counts[r.plataforma] = parseInt(r.total || 0, 10);
+        }
         
         // Agrupar por plataforma para que sea fácil consumirlo en el frontend
         const agrupado = {
@@ -19,7 +28,8 @@ router.get('/', async (req, res) => {
         
         res.json({
             success: true,
-            data: agrupado
+            data: agrupado,
+            counts
         });
     } catch (error) {
         console.error('Error al obtener métricas:', error);

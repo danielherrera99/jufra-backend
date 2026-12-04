@@ -58,6 +58,7 @@ router.get('/landing', async (req, res) => {
         const manualPosts = await RedSocialPost.find({ $or: [{ activo: true }, { mostrarEnTodos: true }] });
         const activeManual = manualPosts.map(p => ({
             ...p,
+            source: 'manual',
             mostrar_en_todos: p.mostrarEnTodos
         }));
 
@@ -68,10 +69,12 @@ router.get('/landing', async (req, res) => {
         // 3. Mapear raspados al formato manual
         const mappedScraped = scrapedPosts.map(p => ({
             id: p.post_id,
+            post_id: p.post_id,
+            source: 'scraped',
             red_social: p.plataforma,
             author_name: 'JUFRA Pomalca',
-            author_icon: 'https://jufrapomalca.web.app/logo.png', // Or default
-            date_text: new Date(p.fecha_publicacion).toLocaleDateString(),
+            author_icon: 'https://jufrapomalca.web.app/logo.png',
+            date_text: new Date(p.fecha_publicacion).toLocaleDateString('es-PE', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
             content: p.titulo,
             image_url: p.imagen_url,
             likes: String(p.likes || 0),
@@ -96,21 +99,29 @@ router.get('/landing', async (req, res) => {
 // @access  Private (Admin/Consejo)
 router.post('/', proteger, autorizarRoles('admin', 'consejo'), cpUpload, async (req, res) => {
     try {
-        const payload = { ...req.body };
-        
+        const b = req.body || {};
+        const payload = {
+            red_social: b.red_social || 'instagram',
+            author_name: (b.author_name && b.author_name.trim()) ? b.author_name.trim() : 'JUFRA Pomalca',
+            author_icon: b.author_icon || '',
+            date_text: (b.date_text && b.date_text.trim())
+                ? b.date_text.trim()
+                : new Date().toLocaleDateString('es-PE', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+            content: b.content || '',
+            image_url: b.image_url || '',
+            likes: String(b.likes ?? '0'),
+            comments: String(b.comments ?? '0'),
+            link: b.link || '',
+            activo: b.activo !== undefined ? (b.activo === 'true' || b.activo === true) : true,
+            mostrarEnTodos: b.mostrarEnTodos !== undefined ? (b.mostrarEnTodos === 'true' || b.mostrarEnTodos === true) : false
+        };
+
         if (req.files && req.files['imagen_file']) {
             payload.image_url = req.files['imagen_file'][0].path;
         }
-        
+
         if (req.files && req.files['author_icon_file']) {
             payload.author_icon = req.files['author_icon_file'][0].path;
-        }
-        
-        if (payload.activo !== undefined) {
-            payload.activo = payload.activo === 'true' || payload.activo === true;
-        }
-        if (payload.mostrarEnTodos !== undefined) {
-            payload.mostrarEnTodos = payload.mostrarEnTodos === 'true' || payload.mostrarEnTodos === true;
         }
 
         const nuevaPublicacion = await RedSocialPost.create(payload);
