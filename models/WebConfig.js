@@ -26,6 +26,7 @@ const mappings = {
     promoBotonLink: 'promo_boton_link',
     appApkUrl: 'app_apk_url',
     appVersion: 'app_version',
+    heroEstilo: 'hero_estilo',
     updatedAt: 'updated_at'
 };
 

@@ -175,6 +175,120 @@ async function ensureMultiTenantSchema() {
             } catch (dErr) {
                 // Ignorar si ya existe
             }
+
+            try {
+                await db.raw("ALTER TABLE web_config ADD COLUMN IF NOT EXISTS hero_estilo VARCHAR(30) NOT NULL DEFAULT 'carrusel'");
+            } catch (wcErr) {
+                // Ignorar si ya existe
+            }
+
+            await db.raw(`
+                CREATE TABLE IF NOT EXISTS hero_slides (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    orden INTEGER NOT NULL DEFAULT 0,
+                    activo BOOLEAN NOT NULL DEFAULT true,
+                    brand_kicker VARCHAR(160) DEFAULT '',
+                    title VARCHAR(255) NOT NULL,
+                    status_highlight VARCHAR(255) DEFAULT '',
+                    description TEXT DEFAULT '',
+                    primary_label VARCHAR(120) DEFAULT 'Únete a la fraternidad',
+                    primary_action VARCHAR(255) DEFAULT 'modal-unete',
+                    secondary_note VARCHAR(255) DEFAULT 'Parroquia María del Perpetuo Socorro · Pomalca',
+                    footer_note VARCHAR(255) DEFAULT 'Domingos 5:00 PM · Pomalca',
+                    info_target VARCHAR(255) DEFAULT '#mision',
+                    modal_categoria VARCHAR(120) DEFAULT 'Encuentros',
+                    modal_subtitulo VARCHAR(120) DEFAULT 'Entrada libre',
+                    modal_titulo VARCHAR(255) DEFAULT '',
+                    modal_descripcion TEXT DEFAULT '',
+                    modal_fecha VARCHAR(120) DEFAULT 'Todos los domingos',
+                    modal_horario VARCHAR(120) DEFAULT '17:00 - 19:00',
+                    modal_lugar VARCHAR(180) DEFAULT 'Salones de la Parroquia de Pomalca',
+                    modal_responsable VARCHAR(180) DEFAULT 'Consejo Local · JUFRA Pomalca',
+                    modal_cta_label VARCHAR(100) DEFAULT 'Confirmar asistencia',
+                    image_url TEXT NOT NULL,
+                    image_alt VARCHAR(255) DEFAULT 'Imagen destacada JUFRA',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            `);
+
+            const existingHero = await db('hero_slides').count('id as count').first();
+            if (parseInt(existingHero?.count || 0, 10) === 0) {
+                await db('hero_slides').insert([
+                    {
+                        orden: 1,
+                        activo: true,
+                        brand_kicker: 'JUFRA POMALCA · ENCUENTRO FRATERNO',
+                        title: 'Juventud Franciscana en Camino',
+                        status_highlight: 'Encuentro Semanal Fraterno · Domingos 5:00 PM',
+                        description: 'Siguiendo los pasos de San Francisco de Asís y Santa Clara, viviendo el Evangelio en fraternidad, alegría y servicio desde nuestra comunidad.',
+                        primary_label: 'Únete a la fraternidad',
+                        primary_action: 'modal-unete',
+                        secondary_note: 'Salones de la Parroquia de Pomalca',
+                        footer_note: 'Domingos 5:00 PM · Pomalca',
+                        info_target: '#mision',
+                        modal_categoria: 'Encuentros',
+                        modal_subtitulo: '30 cupos abiertos',
+                        modal_titulo: 'Encuentro Semanal Fraterno',
+                        modal_descripcion: 'Nos reunimos semana a semana porque sentimos el llamado profundo de Dios a vivir el Santo Evangelio a ejemplo de San Francisco de Asís, convirtiéndonos en instrumentos de paz y bien.',
+                        modal_fecha: 'Todos los domingos',
+                        modal_horario: '17:00 - 19:00',
+                        modal_lugar: 'Salones de la Parroquia de Pomalca',
+                        modal_responsable: 'Consejo Local · JUFRA Pomalca',
+                        modal_cta_label: 'Confirmar asistencia',
+                        image_url: '/hero_jufra_background.png',
+                        image_alt: 'Encuentro juvenil franciscano en Pomalca'
+                    },
+                    {
+                        orden: 2,
+                        activo: true,
+                        brand_kicker: 'CARISMA Y SERVICIO · LAUDATO SI',
+                        title: 'Fe, Formación y Compromiso Solidario',
+                        status_highlight: 'Etapas formativas vivas y apostolados locales',
+                        description: 'Caminamos en comunidad a través de nuestras etapas de Iniciado, Aceptado y Comprometido, sirviendo con sencillez a quienes más lo necesitan.',
+                        primary_label: 'Ver actividades',
+                        primary_action: '#eventos',
+                        secondary_note: 'Formación continua y misiones parroquiales',
+                        footer_note: 'Domingos 5:00 PM · Pomalca',
+                        info_target: '#historia',
+                        modal_categoria: 'Formación y Servicio',
+                        modal_subtitulo: '3 etapas vivas',
+                        modal_titulo: 'Camino Formativo Franciscano',
+                        modal_descripcion: 'Acompañamos tu proceso personal de fe y discernimiento vocacional mediante talleres, oración comunitaria y jornadas solidarias.',
+                        modal_fecha: 'Calendario mensual',
+                        modal_horario: 'Jornadas y retiros',
+                        modal_lugar: 'Parroquia María del Perpetuo Socorro',
+                        modal_responsable: 'Secretaría de Formación · Pomalca',
+                        modal_cta_label: 'Quiero participar',
+                        image_url: '/hero_ofs_san_damian.png',
+                        image_alt: 'Cristo de San Damián y espiritualidad franciscana'
+                    },
+                    {
+                        orden: 3,
+                        activo: true,
+                        brand_kicker: 'RED NACIONAL · JUFRA PERÚ',
+                        title: 'Caminamos Unidos en Todo el Perú',
+                        status_highlight: 'Comunión fraterna · Región Norte y Diócesis de Chiclayo',
+                        description: 'Conoce las fraternidades locales de la Juventud Franciscana que comparten el mismo carisma evangélico en las distintas regiones del país.',
+                        primary_label: 'Explorar JUFRA Perú',
+                        primary_action: '#nacional',
+                        secondary_note: 'Directorio nacional de fraternidades',
+                        footer_note: 'Domingos 5:00 PM · Pomalca',
+                        info_target: '#nacional',
+                        modal_categoria: 'Comunión Nacional',
+                        modal_subtitulo: 'Red JUFRA Perú',
+                        modal_titulo: 'Fraternidades Unidas en el Perú',
+                        modal_descripcion: 'Articulados junto a la Orden Franciscana Seglar (OFS) y fraternidades hermanas de todo el país en misión, formación y fraternidad.',
+                        modal_fecha: 'Todo el año',
+                        modal_horario: 'Encuentros regionales y nacionales',
+                        modal_lugar: 'Región Norte · Diócesis de Chiclayo',
+                        modal_responsable: 'Consejo Nacional JUFRA Perú',
+                        modal_cta_label: 'Unirme ahora',
+                        image_url: '/hero_ofs_background.png',
+                        image_alt: 'Comunión nacional de la Juventud Franciscana del Perú'
+                    }
+                ]);
+            }
         } catch (err) {
             console.error('⚠️ Error en ensureMultiTenantSchema:', err.message);
             schemaPromise = null;
