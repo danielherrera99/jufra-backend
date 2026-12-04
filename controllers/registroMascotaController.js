@@ -69,6 +69,56 @@ exports.crearRegistro = async (req, res) => {
     }
 };
 
+exports.crearRegistroAdmin = async (req, res) => {
+    try {
+        const {
+            idSolicitud,
+            nombreDueno,
+            nombreMascota,
+            whatsapp,
+            recibioBendicion,
+            recibioVacuna,
+            recibioDesparasitacion,
+            estadoAprobado,
+        } = req.body;
+
+        if (!String(nombreDueno || '').trim() || !String(nombreMascota || '').trim()) {
+            return res.status(400).json({ success: false, message: 'Nombre de mascota y dueño son obligatorios.' });
+        }
+
+        let finalIdSolicitud = String(idSolicitud || '').trim().toUpperCase();
+        if (!finalIdSolicitud) {
+            finalIdSolicitud = await generarIdSolicitudUnico();
+        } else {
+            const existsCount = await RegistroMascota.countDocuments({ id_solicitud: finalIdSolicitud });
+            if (existsCount > 0) {
+                return res.status(400).json({ success: false, message: `El ID ${finalIdSolicitud} ya está registrado.` });
+            }
+        }
+
+        const nuevoRegistro = {
+            idSolicitud: finalIdSolicitud,
+            nombreDueno: String(nombreDueno).trim(),
+            nombreMascota: String(nombreMascota).trim(),
+            whatsapp: String(whatsapp || '').trim(),
+            recibioBendicion: Boolean(recibioBendicion),
+            recibioVacuna: Boolean(recibioVacuna),
+            recibioDesparasitacion: Boolean(recibioDesparasitacion),
+            estadoAprobado: Boolean(estadoAprobado),
+        };
+
+        const result = await RegistroMascota.create(nuevoRegistro);
+        res.status(201).json({
+            success: true,
+            message: 'Registro creado correctamente.',
+            data: result,
+        });
+    } catch (error) {
+        console.error('Error al crear registro admin:', error);
+        res.status(500).json({ success: false, message: 'Error en el servidor.' });
+    }
+};
+
 exports.obtenerRegistros = async (req, res) => {
     try {
         const registros = await RegistroMascota.find({}).sort({ created_at: -1 });
@@ -116,14 +166,35 @@ exports.aprobarRegistro = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Registro no encontrado.' });
         }
 
-        await RegistroMascota.findByIdAndUpdate(id, { estadoAprobado: true });
+        const nextEstado = req.body?.estadoAprobado !== undefined ? Boolean(req.body.estadoAprobado) : true;
+        await RegistroMascota.findByIdAndUpdate(id, { estadoAprobado: nextEstado });
         
         res.status(200).json({
             success: true,
-            message: 'Registro aprobado correctamente.'
+            message: nextEstado ? 'Registro aprobado correctamente.' : 'Estado revertido a pendiente.',
+            estadoAprobado: nextEstado,
         });
     } catch (error) {
         console.error('Error al aprobar registro:', error);
+        res.status(500).json({ success: false, message: 'Error en el servidor.' });
+    }
+};
+
+exports.eliminarRegistro = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const registro = await RegistroMascota.findById(id);
+        if (!registro) {
+            return res.status(404).json({ success: false, message: 'Registro no encontrado.' });
+        }
+
+        await RegistroMascota.findByIdAndDelete(id);
+        res.status(200).json({
+            success: true,
+            message: 'Registro eliminado correctamente.',
+        });
+    } catch (error) {
+        console.error('Error al eliminar registro:', error);
         res.status(500).json({ success: false, message: 'Error en el servidor.' });
     }
 };
