@@ -541,6 +541,22 @@ router.post(
                 notify: true
             });
 
+            try {
+                await db('comunicaciones_historial').insert({
+                    canal: 'wallet',
+                    filtro: 'wallet',
+                    asunto: String(titulo).trim(),
+                    mensaje: String(mensaje).trim(),
+                    destinatarios_resumen: esNacional && esSuper ? 'Carnets JUFRA todo el Perú' : `${result.sent} carnets Google Wallet`,
+                    destinatarios_count: result.sent || 0,
+                    fraternidad_id: esNacional && esSuper ? null : targetFratId,
+                    es_nacional: Boolean(esNacional && esSuper),
+                    enviado_por: req.usuario.id || req.usuario._id
+                });
+            } catch (histErr) {
+                console.warn('No se pudo guardar en historial Wallet:', histErr.message);
+            }
+
             res.status(200).json({
                 success: true,
                 message: `Aviso enviado a Google Wallet (${result.sent} tarjetas actualizadas, ${result.skipped} sin carnet guardado).`,

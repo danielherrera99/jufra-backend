@@ -397,23 +397,68 @@ router.delete('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, 
     }
 });
 
+// @route   GET /api/hermanos/comunicacion/historial
+// @desc    Obtener historial de comunicados y avisos Wallet enviados
+// @access  Private (Admin/Consejo)
+router.get('/comunicacion/historial', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
+    try {
+        const db = require('../db');
+        const { isSuperAdmin, isAllFilter, getUserFraternidadId } = require('../utils/multiTenantFilter');
+
+        const esSuper = isSuperAdmin(req.usuario);
+        const qFrat = req.query?.fraternidadId;
+        const targetFratId = esSuper
+            ? (!isAllFilter(qFrat) ? qFrat : null)
+            : getUserFraternidadId(req.usuario);
+
+        let query = db('comunicaciones_historial as c')
+            .leftJoin('usuarios as u', 'c.enviado_por', 'u.id')
+            .select(
+                'c.*',
+                'u.nombre as autor_nombre',
+                'u.apellido as autor_apellido'
+            );
+
+        if (targetFratId) {
+            query = query.where(function () {
+                this.where('c.fraternidad_id', targetFratId).orWhere('c.es_nacional', true);
+            });
+        }
+
+        const historial = await query.orderBy('c.created_at', 'desc').limit(40);
+        res.json({ success: true, historial });
+    } catch (error) {
+        console.error('Error al obtener historial de comunicación:', error);
+        res.status(500).json({ success: false, message: 'Error al obtener historial' });
+    }
+});
+
 // @route   POST /api/hermanos/comunicacion/masivo
 // @desc    Enviar correos masivos o individuales a la fraternidad/externos
 // @access  Private (Admin/Consejo)
 router.post('/comunicacion/masivo', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
     try {
-        const { filtro, asunto, mensaje, correoManual, usuarioId } = req.body;
+        const db = require('../db');
+        const { isSuperAdmin, isAllFilter, getUserFraternidadId, parseEsNacional, resolveTargetFraternidadId } = require('../utils/multiTenantFilter');
+        const { filtro, asunto, mensaje, correoManual, usuarioId, resumenAudiencia } = req.body;
 
         if (!asunto || !mensaje) {
             return res.status(400).json({ success: false, message: 'Asunto y mensaje son requeridos.' });
         }
 
+        const esNacional = parseEsNacional(req);
+        const esSuper = isSuperAdmin(req.usuario);
+        const qFrat = req.body?.fraternidadId || req.query?.fraternidadId;
+        const scopeFratId = esNacional && esSuper
+            ? null
+            : (esSuper ? (!isAllFilter(qFrat) ? qFrat : null) : getUserFraternidadId(req.usuario));
+
         let destinatarios = [];
 
         // Caso 1: Correo manual externo
         if (filtro === 'manual' && correoManual) {
-            destinatarios = [{ email: correoManual.toLowerCase(), name: 'Invitado Externo' }];
-        } 
+            destinatarios = [{ email: correoManual.trim().toLowerCase(), name: 'Invitado Externo' }];
+        }
         // Caso 2: Un solo hermano específico
         else if (filtro === 'individual' && usuarioId) {
             const u = await Usuario.findById(usuarioId).select('nombre email');
@@ -424,17 +469,25 @@ router.post('/comunicacion/masivo', proteger, autorizarRoles('admin', 'consejo')
         }
         // Caso 3: Filtro grupal (Todos, Rol, Etapa)
         else {
-            let query = { activo: true, email: { $exists: true, $ne: null } };
-            
+            let q = db('usuarios').where('activo', true).whereNotNull('email').where('email', '<>', '');
+            if (scopeFratId) {
+                q = q.where('fraternidad_id', scopeFratId);
+            }
             if (filtro && filtro !== 'todos') {
                 if (['admin', 'consejo', 'miembro'].includes(filtro)) {
-                    query.rol = filtro;
-                } else if (['aspirante', 'iniciado', 'en_formacion', 'promesado'].includes(filtro)) {
-                    // Etapa eliminada
+                    q = q.where('rol', filtro);
+                } else if (filtro === 'aspirante') {
+                    q = q.where('etapa_formacion', 'aspirante');
+                } else if (filtro === 'iniciado') {
+                    q = q.whereIn('etapa_formacion', ['iniciado', 'iniciacion']);
+                } else if (filtro === 'en_formacion') {
+                    q = q.whereIn('etapa_formacion', ['en_formacion', 'aceptado', 'aceptacion']);
+                } else if (filtro === 'promesado') {
+                    q = q.whereIn('etapa_formacion', ['promesado', 'comprometido', 'compromiso']);
                 }
             }
 
-            const usuarios = await Usuario.find(query).select('nombre email');
+            const usuarios = await q.select('nombre', 'email');
             if (usuarios.length === 0) {
                 return res.status(400).json({ success: false, message: 'No se encontraron destinatarios con correo registrado para este filtro.' });
             }
@@ -481,6 +534,23 @@ router.post('/comunicacion/masivo', proteger, autorizarRoles('admin', 'consejo')
                     message: 'Brevo API rechazó el envío',
                     error: errorData.message || 'Error desconocido en el proveedor de correo'
                 });
+            }
+
+            // Registrar en historial
+            try {
+                await db('comunicaciones_historial').insert({
+                    canal: 'correo',
+                    filtro: filtro || 'todos',
+                    asunto: String(asunto).trim(),
+                    mensaje: String(mensaje).trim(),
+                    destinatarios_resumen: resumenAudiencia || (filtro === 'manual' ? correoManual : `${destinatarios.length} destinatario(s)`),
+                    destinatarios_count: destinatarios.length,
+                    fraternidad_id: esNacional ? null : resolveTargetFraternidadId(req),
+                    es_nacional: esNacional,
+                    enviado_por: req.usuario.id || req.usuario._id
+                });
+            } catch (histErr) {
+                console.warn('No se pudo guardar en historial de comunicación:', histErr.message);
             }
 
             return res.status(200).json({ 

@@ -182,6 +182,22 @@ async function ensureMultiTenantSchema() {
                 // Ignorar si ya existe
             }
 
+            await db.raw(`
+                CREATE TABLE IF NOT EXISTS comunicaciones_historial (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    canal VARCHAR(30) NOT NULL DEFAULT 'correo',
+                    filtro VARCHAR(50) DEFAULT 'todos',
+                    asunto VARCHAR(255) NOT NULL,
+                    mensaje TEXT NOT NULL,
+                    destinatarios_resumen VARCHAR(255) DEFAULT '',
+                    destinatarios_count INTEGER NOT NULL DEFAULT 0,
+                    fraternidad_id UUID REFERENCES fraternidades(id) ON DELETE SET NULL,
+                    es_nacional BOOLEAN NOT NULL DEFAULT false,
+                    enviado_por UUID REFERENCES usuarios(id) ON DELETE SET NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            `);
+
             try {
                 await db.raw("ALTER TABLE web_config ADD COLUMN IF NOT EXISTS hero_estilo VARCHAR(30) NOT NULL DEFAULT 'carrusel'");
             } catch (wcErr) {
