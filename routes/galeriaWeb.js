@@ -61,18 +61,18 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), upload.single('im
             archivoUrl = req.file.path;
         }
         
-        if (!titulo || !archivoUrl) {
+        if (!titulo || !titulo.trim()) {
             return res.status(400).json({
                 success: false,
-                message: 'Por favor, proporciona al menos un título y la imagen (por archivo o URL).'
+                message: 'Por favor, proporciona al menos un título para el elemento.'
             });
         }
 
         const item = await GaleriaWeb.create({
-            titulo,
+            titulo: titulo.trim(),
             descripcion: descripcion || '',
             categoria: categoria || 'todas',
-            archivoUrl,
+            archivoUrl: archivoUrl || '',
             fecha: new Date()
         });
 
