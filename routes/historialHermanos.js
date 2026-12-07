@@ -190,6 +190,76 @@ async function queryHistorialList(req) {
     return items;
 }
 
+// @route   GET /api/historial-hermanos/resumen
+// @desc    Resumen de conteos del padrón activo e intermitente y distribución por etapas
+// @access  Private (Cualquier hermano autenticado de la fraternidad)
+router.get('/resumen', proteger, async (req, res) => {
+    try {
+        let knexQuery = db('historial_hermanos')
+            .whereIn('estado_actual', ['activo', 'intermitente'])
+            .select('estado_actual', 'etapa_actual', 'fecha_iniciacion', 'fecha_aceptacion', 'fecha_comprometido');
+
+        if (isSuperAdmin(req.usuario)) {
+            const qFrat = req.query?.fraternidadId || req.query?.fraternidad_id;
+            if (!isAllFilter(qFrat)) {
+                knexQuery = knexQuery.where('fraternidad_id', qFrat);
+            }
+        } else {
+            const userFratId = getUserFraternidadId(req.usuario);
+            if (userFratId) {
+                knexQuery = knexQuery.where('fraternidad_id', userFratId);
+            }
+        }
+
+        const rows = await knexQuery;
+        const porEtapa = {
+            aspirante: 0,
+            iniciado: 0,
+            en_formacion: 0,
+            promesado: 0
+        };
+        let activos = 0;
+        let intermitentes = 0;
+
+        for (const r of rows) {
+            if (r.estado_actual === 'intermitente') intermitentes += 1;
+            else activos += 1;
+
+            const raw = String(r.etapa_actual || '').toLowerCase().trim();
+            let etapa = 'aspirante';
+            if (raw === 'promesado' || raw.includes('prome')) {
+                etapa = 'promesado';
+            } else if (raw === 'en_formacion' || raw.includes('formaci')) {
+                etapa = 'en_formacion';
+            } else if (raw === 'iniciado' || raw.includes('inici')) {
+                etapa = 'iniciado';
+            } else if (r.fecha_comprometido) {
+                etapa = 'promesado';
+            } else if (r.fecha_aceptacion) {
+                etapa = 'en_formacion';
+            } else if (r.fecha_iniciacion) {
+                etapa = 'iniciado';
+            }
+
+            porEtapa[etapa] += 1;
+        }
+
+        res.status(200).json({
+            success: true,
+            total: rows.length,
+            activos,
+            intermitentes,
+            porEtapa
+        });
+    } catch (error) {
+        console.error('Error obteniendo resumen de historial_hermanos:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Error al obtener resumen del padrón'
+        });
+    }
+});
+
 // @route   GET /api/historial-hermanos/buscar-dni/:dni
 // @desc    Buscar ficha en padrón maestro por DNI para autocompletado de registro
 // @access  Public
