@@ -253,6 +253,14 @@ router.post('/registro', [
         usuario.codigoQR = qrCode;
         await usuario.save();
 
+        // Vincular asistencias previas tomadas en el padrón antes de tener cuenta
+        if (personaIdToLink) {
+            await db('asistencias')
+                .where('persona_id', personaIdToLink)
+                .whereNull('usuario_id')
+                .update({ usuario_id: usuario._id });
+        }
+
         res.status(201).json({
             success: true,
             message: 'Registro exitoso. Tu cuenta está pendiente de aprobación por el Consejo.',

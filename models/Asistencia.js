@@ -6,6 +6,7 @@ const mappings = {
     metodoRegistro: 'metodo_registro',
     registradoPor: 'registrado_por',
     usuario: 'usuario_id',
+    persona: 'persona_id',
     fraternidadId: 'fraternidad_id'
 };
 

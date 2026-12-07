@@ -50,6 +50,48 @@ async function batchPopulate(models, field, self) {
         return;
     }
 
+    // 1b. Relación directa con historial_hermanos (persona)
+    if (cleanField === 'persona') {
+        const foreignIdKey = self.mappings[cleanField] || cleanField;
+        const ids = [...new Set(models.map(m => {
+            const val = m[foreignIdKey] !== undefined ? m[foreignIdKey] : m[cleanField];
+            if (!val) return null;
+            return typeof val === 'object' ? (val._id || val.id) : val;
+        }).filter(Boolean))];
+
+        const personaMap = new Map();
+        if (ids.length > 0) {
+            const uuidList = ids.map(id => toUUID(id)).filter(Boolean);
+            const personas = await db('historial_hermanos').whereIn('id', uuidList);
+            for (const p of personas) {
+                const apellido = [p.apellido_paterno, p.apellido_materno].filter(Boolean).join(' ').trim();
+                const nombreCompleto = [p.nombres, p.apellido_paterno, p.apellido_materno].filter(Boolean).join(' ').trim();
+                personaMap.set(p.id, {
+                    _id: p.id,
+                    id: p.id,
+                    dni: p.dni,
+                    nombres: p.nombres,
+                    apellidoPaterno: p.apellido_paterno,
+                    apellidoMaterno: p.apellido_materno || '',
+                    nombre: p.nombres,
+                    apellido,
+                    etapaActual: p.etapa_actual,
+                    estadoActual: p.estado_actual,
+                    fraternidadId: p.fraternidad_id,
+                    nombreCompleto
+                });
+            }
+        }
+
+        for (const m of models) {
+            const val = m[foreignIdKey] !== undefined ? m[foreignIdKey] : m[cleanField];
+            const rawId = typeof val === 'object' ? (val?._id || val?.id) : val;
+            const uuid = toUUID(rawId);
+            m[cleanField] = (uuid && personaMap.has(uuid)) ? personaMap.get(uuid) : null;
+        }
+        return;
+    }
+
     // 2. Relación registradoPor
     if (cleanField === 'registradoPor') {
         const ids = [...new Set(models.map(m => {
@@ -291,8 +333,9 @@ class BaseModel {
             const pgKey = this.mappings[k] || k;
             
             // Manejar traducción de IDs a UUIDs
-            if (k === '_id' || k === 'usuario' || k === 'registradoPor' || k === 'creadoPor' || k === 'autor' || k === 'subidoPor' || k === 'remitente' || k === 'destinatario') {
-                pgData[pgKey] = toUUID(v);
+            if (k === '_id' || k === 'usuario' || k === 'persona' || k === 'registradoPor' || k === 'creadoPor' || k === 'autor' || k === 'subidoPor' || k === 'remitente' || k === 'destinatario') {
+                const rawVal = (v && typeof v === 'object') ? (v._id || v.id) : v;
+                pgData[pgKey] = toUUID(rawVal);
                 continue;
             }
 
@@ -595,7 +638,23 @@ class BaseModel {
                 
                 // Mapear filter
                 let row;
-                if (filter.usuario) {
+                if (filter.persona && filter.usuario) {
+                    const pUuid = toUUID(filter.persona);
+                    const uUuid = toUUID(filter.usuario);
+                    row = await db(this.tableName)
+                        .where(function() {
+                            this.where('persona_id', pUuid).orWhere('usuario_id', uUuid);
+                        })
+                        .where('tipo_reunion', filter.tipoReunion)
+                        .whereRaw("DATE(fecha) = DATE(?)", [new Date(updateFields.fecha)])
+                        .first();
+                } else if (filter.persona) {
+                    row = await db(this.tableName)
+                        .where('persona_id', toUUID(filter.persona))
+                        .where('tipo_reunion', filter.tipoReunion)
+                        .whereRaw("DATE(fecha) = DATE(?)", [new Date(updateFields.fecha)])
+                        .first();
+                } else if (filter.usuario) {
                     row = await db(this.tableName)
                         .where('usuario_id', toUUID(filter.usuario))
                         .where('tipo_reunion', filter.tipoReunion)

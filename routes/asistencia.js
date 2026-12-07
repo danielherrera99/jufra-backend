@@ -1,31 +1,68 @@
 const express = require('express');
 const router = express.Router();
+const db = require('../db');
 const Asistencia = require('../models/Asistencia');
 const Usuario = require('../models/Usuario');
 const { proteger, autorizarRoles } = require('../middleware/auth');
+
+function formatPersonaDisplayName(a) {
+    if (a?.persona) {
+        const full = a.persona.nombreCompleto || `${a.persona.nombre || ''} ${a.persona.apellido || ''}`.trim();
+        if (full) return full;
+    }
+    if (a?.usuario) {
+        const full = a.usuario.nombreCompleto || `${a.usuario.nombre || ''} ${a.usuario.apellido || ''}`.trim();
+        if (full) return full;
+    }
+    return a?.nombreInvitado ? `Invitado: ${a.nombreInvitado}` : 'Usuario Eliminado';
+}
 
 // @route   POST /api/asistencia
 // @desc    Registrar asistencia
 // @access  Private (Admin/Consejo)
 router.post('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
     try {
-        const { usuario, fecha, tipoReunion, estado, metodoRegistro, observaciones } = req.body;
+        const { usuario, persona, personaId, fecha, tipoReunion, estado, metodoRegistro, observaciones } = req.body;
+        const targetPersonaId = persona || personaId || null;
 
-        // Verificar que el usuario existe
-        const hermano = await Usuario.findById(usuario);
-        if (!hermano) {
-            return res.status(404).json({
+        let resolvedUsuarioId = usuario || null;
+        let resolvedPersonaId = targetPersonaId;
+        let fratId = req.usuario.fraternidadId || req.usuario.fraternidad_id;
+
+        if (targetPersonaId) {
+            const ficha = await db('historial_hermanos').where('id', targetPersonaId).first();
+            if (!ficha) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Ficha del padrón no encontrada'
+                });
+            }
+            fratId = ficha.fraternidad_id || fratId;
+            if (!resolvedUsuarioId) {
+                const linkedUser = await db('usuarios').where('persona_id', ficha.id).select('id').first();
+                if (linkedUser) resolvedUsuarioId = linkedUser.id;
+            }
+        } else if (usuario) {
+            const hermano = await Usuario.findById(usuario);
+            if (!hermano) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Usuario no encontrado'
+                });
+            }
+            resolvedPersonaId = hermano.personaId || hermano.persona_id || null;
+            fratId = hermano.fraternidadId || hermano.fraternidad_id || fratId;
+        } else {
+            return res.status(400).json({
                 success: false,
-                message: 'Usuario no encontrado'
+                message: 'Debes indicar un hermano del padrón o un usuario'
             });
         }
 
-        // Determinar fraternidad de la asistencia
-        const fratId = hermano.fraternidadId || hermano.fraternidad_id || req.usuario.fraternidadId || req.usuario.fraternidad_id;
-
         // Crear registro de asistencia
         const asistencia = await Asistencia.create({
-            usuario,
+            usuario: resolvedUsuarioId,
+            persona: resolvedPersonaId,
             fecha: fecha || new Date(),
             tipoReunion,
             estado: estado || 'presente',
@@ -37,6 +74,7 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) 
         });
 
         await asistencia.populate('usuario', 'nombre apellido foto');
+        await asistencia.populate('persona');
 
         res.status(201).json({
             success: true,
@@ -83,21 +121,44 @@ router.post('/lote', proteger, autorizarRoles('admin', 'consejo'), async (req, r
                 return d;
             })();
 
+        // Precargar vínculos persona_id <-> usuario_id en lote
+        const personaIds = [...new Set(asistencias.map(a => a.personaId).filter(Boolean))];
+        const usuarioIds = [...new Set(asistencias.map(a => a.usuarioId).filter(Boolean))];
+
+        const userByPersona = new Map();
+        const personaByUser = new Map();
+        if (personaIds.length > 0 || usuarioIds.length > 0) {
+            const users = await db('usuarios')
+                .where(function () {
+                    if (personaIds.length > 0) this.whereIn('persona_id', personaIds);
+                    if (usuarioIds.length > 0) this.orWhereIn('id', usuarioIds);
+                })
+                .select('id', 'persona_id');
+            for (const u of users) {
+                if (u.persona_id) userByPersona.set(u.persona_id, u.id);
+                if (u.id && u.persona_id) personaByUser.set(u.id, u.persona_id);
+            }
+        }
+
         const bulkOps = asistencias.map(asis => {
-            const filter = asis.usuarioId
-                ? {
-                    usuario: asis.usuarioId,
-                    fecha: { $gte: new Date(fechaNormalizada).setHours(0, 0, 0, 0), $lte: new Date(fechaNormalizada).setHours(23, 59, 59, 999) },
-                    tipoReunion
-                }
-                : {
+            const resolvedPersonaId = asis.personaId || (asis.usuarioId ? personaByUser.get(asis.usuarioId) : null) || null;
+            const resolvedUsuarioId = asis.usuarioId || (resolvedPersonaId ? userByPersona.get(resolvedPersonaId) : null) || null;
+
+            let filter;
+            if (resolvedPersonaId || resolvedUsuarioId) {
+                filter = { tipoReunion };
+                if (resolvedPersonaId) filter.persona = resolvedPersonaId;
+                if (resolvedUsuarioId) filter.usuario = resolvedUsuarioId;
+            } else {
+                filter = {
                     nombreInvitado: asis.nombreInvitado,
-                    fecha: { $gte: new Date(fechaNormalizada).setHours(0, 0, 0, 0), $lte: new Date(fechaNormalizada).setHours(23, 59, 59, 999) },
                     tipoReunion
                 };
+            }
 
             const setFields = {
-                usuario: asis.usuarioId || null,
+                usuario: resolvedUsuarioId,
+                persona: resolvedPersonaId,
                 nombreInvitado: asis.nombreInvitado || null,
                 fecha: fechaNormalizada,
                 tipoReunion,
@@ -160,6 +221,7 @@ router.post('/qr', proteger, async (req, res) => {
         // Crear registro de asistencia
         const asistencia = await Asistencia.create({
             usuario: usuarioId,
+            persona: hermano.personaId || hermano.persona_id || null,
             fecha: new Date(),
             tipoReunion: tipoReunion || 'semanal',
             presente: true,
@@ -169,6 +231,7 @@ router.post('/qr', proteger, async (req, res) => {
         });
 
         await asistencia.populate('usuario', 'nombre apellido foto');
+        await asistencia.populate('persona');
 
         res.status(201).json({
             success: true,
@@ -204,7 +267,14 @@ router.get('/', proteger, async (req, res) => {
         const filtro = {};
         if (fecha) filtro.fecha = { $gte: new Date(fecha) };
         if (tipoReunion) filtro.tipoReunion = tipoReunion;
-        if (usuario) filtro.usuario = usuario;
+        if (usuario) {
+            const targetUser = await db('usuarios').where('id', usuario).select('id', 'persona_id').first();
+            if (targetUser?.persona_id) {
+                filtro.$or = [{ usuario: targetUser.id }, { persona: targetUser.persona_id }];
+            } else {
+                filtro.usuario = usuario;
+            }
+        }
 
         // Filtro Multi-Tenant: Superadmin puede ver todo o filtrar por fraternidadId, locales ven solo la suya
         const esSuperAdmin = req.usuario.rol === 'superadmin' || req.usuario.rol === 'admin_nacional';
@@ -221,6 +291,7 @@ router.get('/', proteger, async (req, res) => {
 
         const asistencias = await Asistencia.find(filtro)
             .populate('usuario', 'nombre apellido foto')
+            .populate('persona')
             .populate('registradoPor', 'nombre apellido')
             .sort({ fecha: -1 });
 
@@ -245,29 +316,36 @@ router.get('/', proteger, async (req, res) => {
 router.get('/estadisticas/:usuarioId', proteger, async (req, res) => {
     try {
         const { usuarioId } = req.params;
+        const targetUser = await db('usuarios').where('id', usuarioId).select('id', 'persona_id').first();
+        const personaId = targetUser?.persona_id || null;
 
-        const totalAsistencias = await Asistencia.countDocuments({
-            usuario: usuarioId,
-            presente: true
-        });
+        const baseScope = (builder) => {
+            builder.where('usuario_id', usuarioId);
+            if (personaId) builder.orWhere('persona_id', personaId);
+        };
 
-        const totalFaltas = await Asistencia.countDocuments({
-            usuario: usuarioId,
-            presente: false
-        });
+        const rows = await db('asistencias')
+            .where(baseScope)
+            .select('tipo_reunion', 'presente');
 
-        const porTipo = await Asistencia.aggregate([
-            { $match: { usuario: usuarioId } },
-            {
-                $group: {
-                    _id: '$tipoReunion',
-                    total: { $sum: 1 },
-                    presentes: {
-                        $sum: { $cond: ['$presente', 1, 0] }
-                    }
-                }
+        let totalAsistencias = 0;
+        let totalFaltas = 0;
+        const porTipoMap = new Map();
+
+        for (const r of rows) {
+            if (r.presente) totalAsistencias += 1;
+            else totalFaltas += 1;
+
+            const tipo = r.tipo_reunion || 'semanal';
+            if (!porTipoMap.has(tipo)) {
+                porTipoMap.set(tipo, { _id: tipo, total: 0, presentes: 0 });
             }
-        ]);
+            const entry = porTipoMap.get(tipo);
+            entry.total += 1;
+            if (r.presente) entry.presentes += 1;
+        }
+
+        const porTipo = Array.from(porTipoMap.values());
 
         res.status(200).json({
             success: true,
@@ -329,12 +407,13 @@ router.get('/exportar', proteger, autorizarRoles('admin', 'consejo'), async (req
 
         const asistencias = await Asistencia.find(filtro)
             .populate('usuario', 'nombre apellido')
+            .populate('persona')
             .sort({ fecha: -1 });
 
         asistencias.forEach(a => {
             worksheet.addRow({
                 fecha: a.fecha ? String(a.fecha).slice(0, 10).split('-').reverse().join('/') : '',
-                hermano: a.usuario ? `${a.usuario.nombre} ${a.usuario.apellido}` : (a.nombreInvitado ? `Invitado: ${a.nombreInvitado}` : 'Usuario Eliminado'),
+                hermano: formatPersonaDisplayName(a),
                 tipo: a.tipoReunion,
                 estado: a.estado ? (a.estado.charAt(0).toUpperCase() + a.estado.slice(1)) : (a.presente ? 'Presente' : 'Falta'),
                 metodo: a.metodoRegistro,

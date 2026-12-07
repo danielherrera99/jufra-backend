@@ -145,6 +145,21 @@ async function ensureMultiTenantSchema() {
                 // Ignorar si ya existen
             }
 
+            try {
+                await db.raw('ALTER TABLE asistencias ADD COLUMN IF NOT EXISTS persona_id UUID REFERENCES historial_hermanos(id) ON DELETE SET NULL');
+                await db.raw('CREATE INDEX IF NOT EXISTS idx_asistencias_persona_id ON asistencias (persona_id)');
+                await db.raw(`
+                    UPDATE asistencias a
+                    SET persona_id = u.persona_id
+                    FROM usuarios u
+                    WHERE a.usuario_id = u.id
+                      AND a.persona_id IS NULL
+                      AND u.persona_id IS NOT NULL
+                `);
+            } catch (asErr) {
+                // Ignorar si ya existe
+            }
+
             const formacionCols = [
                 "ALTER TABLE formaciones ADD COLUMN IF NOT EXISTS categoria VARCHAR(60) DEFAULT 'carisma'",
                 'ALTER TABLE formaciones ADD COLUMN IF NOT EXISTS autor_nombre VARCHAR(150)',
