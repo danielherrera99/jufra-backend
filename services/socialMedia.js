@@ -29,7 +29,12 @@ async function safeUpload(url, folder) {
         }
     }
     
-    // Si no hay Cloudinary o falló, guardamos localmente
+    // En serverless (Vercel) el filesystem local es efímero, devolver URL remota directo
+    if (process.env.VERCEL) {
+        return url;
+    }
+
+    // Si no hay Cloudinary o falló en entorno local, guardamos localmente
     try {
         const fetch = (await import('node-fetch')).default || globalThis.fetch;
         const res = await fetch(url);
@@ -235,16 +240,37 @@ async function fetchYouTubeStats() {
 async function fetchAnalyticsStats() {
     try {
         console.log('Consultando API de Google Analytics...');
-        
-        // Aquí usaremos la cuenta de servicio (JSON)
-        const auth = new google.auth.GoogleAuth({
-            keyFile: './ga-credentials.json',
-            scopes: ['https://www.googleapis.com/auth/analytics.readonly'],
-        });
+        const propertyId = process.env.GA_PROPERTY_ID;
+        if (!propertyId) {
+            throw new Error('Falta GA_PROPERTY_ID en variables de entorno');
+        }
+
+        const scopes = ['https://www.googleapis.com/auth/analytics.readonly'];
+        const gaCredsEnv = (process.env.GA_CREDENTIALS_JSON || '').trim();
+        let authOptions = null;
+
+        if (gaCredsEnv) {
+            const rawJson = gaCredsEnv.startsWith('{')
+                ? gaCredsEnv
+                : Buffer.from(gaCredsEnv, 'base64').toString('utf8');
+            const credentials = JSON.parse(rawJson);
+            if (credentials.private_key) {
+                credentials.private_key = credentials.private_key.replace(/\\n/g, '\n');
+            }
+            authOptions = { credentials, scopes };
+        } else {
+            const keyFile = path.join(__dirname, '..', 'ga-credentials.json');
+            if (!fs.existsSync(keyFile)) {
+                throw new Error('Falta GA_CREDENTIALS_JSON en Vercel o ga-credentials.json local');
+            }
+            authOptions = { keyFile, scopes };
+        }
+
+        const auth = new google.auth.GoogleAuth(authOptions);
         const analyticsdata = google.analyticsdata({ version: 'v1beta', auth });
-        
+
         const response = await analyticsdata.properties.runReport({
-            property: `properties/${process.env.GA_PROPERTY_ID}`,
+            property: `properties/${propertyId}`,
             requestBody: {
                 dateRanges: [
                     {
@@ -297,14 +323,10 @@ async function fetchFacebookPosts() {
         
         if (!res.data) return { plataforma: 'facebook', success: true, data: [] };
 
-        const posts = [];
-        for (const p of res.data) {
-            let imagen_url = p.full_picture || null;
-            if (imagen_url) {
-                imagen_url = await safeUpload(imagen_url, 'facebook_covers');
-            }
-            
-            posts.push({
+        const posts = await Promise.all(res.data.map(async (p) => {
+            const rawImg = p.full_picture || null;
+            const imagen_url = rawImg ? await safeUpload(rawImg, 'facebook_covers') : null;
+            return {
                 plataforma: 'facebook',
                 post_id: p.id,
                 url: p.permalink_url || `https://facebook.com/${p.id}`,
@@ -313,9 +335,9 @@ async function fetchFacebookPosts() {
                 vistas: 0,
                 likes: p.likes ? p.likes.summary.total_count : 0,
                 comentarios: p.comments ? p.comments.summary.total_count : 0,
-                imagen_url: imagen_url
-            });
-        }
+                imagen_url
+            };
+        }));
 
         return { plataforma: 'facebook', success: true, data: posts };
     } catch (error) {
@@ -340,14 +362,10 @@ async function fetchInstagramPosts() {
 
         if (!igRes.data) return { plataforma: 'instagram', success: true, data: [] };
 
-        const posts = [];
-        for (const p of igRes.data) {
-            let imagen_url = p.media_type === 'VIDEO' ? (p.thumbnail_url || p.media_url) : p.media_url;
-            if (imagen_url) {
-                imagen_url = await safeUpload(imagen_url, 'instagram_covers');
-            }
-            
-            posts.push({
+        const posts = await Promise.all(igRes.data.map(async (p) => {
+            const rawImg = p.media_type === 'VIDEO' ? (p.thumbnail_url || p.media_url) : p.media_url;
+            const imagen_url = rawImg ? await safeUpload(rawImg, 'instagram_covers') : null;
+            return {
                 plataforma: 'instagram',
                 post_id: p.id,
                 url: p.permalink,
@@ -356,9 +374,9 @@ async function fetchInstagramPosts() {
                 vistas: 0,
                 likes: p.like_count || 0,
                 comentarios: p.comments_count || 0,
-                imagen_url: imagen_url
-            });
-        }
+                imagen_url
+            };
+        }));
 
         return { plataforma: 'instagram', success: true, data: posts };
     } catch (error) {
@@ -411,13 +429,10 @@ async function fetchTikTokVideos() {
 
         if (!res.data || !res.data.videos) return { plataforma: 'tiktok', success: true, data: [] };
 
-        const posts = [];
-        for (const v of res.data.videos) {
-            let imagen_url = v.cover || null;
-            if (imagen_url) {
-                imagen_url = await safeUpload(imagen_url, 'tiktok_covers');
-            }
-            posts.push({
+        const posts = await Promise.all(res.data.videos.map(async (v) => {
+            const rawImg = v.cover || null;
+            const imagen_url = rawImg ? await safeUpload(rawImg, 'tiktok_covers') : null;
+            return {
                 plataforma: 'tiktok',
                 post_id: v.video_id,
                 url: `https://www.tiktok.com/@${username}/video/${v.video_id}`,
@@ -426,9 +441,9 @@ async function fetchTikTokVideos() {
                 vistas: v.play_count || 0,
                 likes: v.digg_count || 0,
                 comentarios: v.comment_count || 0,
-                imagen_url: imagen_url
-            });
-        }
+                imagen_url
+            };
+        }));
 
         return { plataforma: 'tiktok', success: true, data: posts };
     } catch (error) {

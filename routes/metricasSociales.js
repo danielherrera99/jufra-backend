@@ -189,67 +189,39 @@ router.put('/publicaciones/:post_id', async (req, res) => {
     }
 });
 
-// Ruta para forzar actualización manual de métricas (por si el administrador quiere refrescar)
-router.post('/sync', async (req, res) => {
-    const { fetchMetaStats, fetchYouTubeStats, fetchAnalyticsStats, fetchTikTokStats, fetchInstagramStats, fetchFacebookPosts, fetchInstagramPosts, fetchYouTubeVideos, fetchTikTokVideos } = require('../services/socialMedia');
-    const db = require('../db');
-    
+// Endpoint invocado automáticamente por Vercel Cron (GET diario)
+router.get('/cron', async (req, res) => {
     try {
-        const fb = await fetchMetaStats();
-        const ig = await fetchInstagramStats();
-        const yt = await fetchYouTubeStats();
-        const ga = await fetchAnalyticsStats();
-        const tk = await fetchTikTokStats();
-        
-        const fechaActual = new Date().toISOString().split('T')[0];
-        const resultados = [fb, ig, yt, ga, tk];
-        
-        for (const r of resultados) {
-            if (r.success) {
-                // Borrar si ya existe una métrica para hoy de esa plataforma (para no duplicar)
-                const existentes = await MetricaSocial.find({ fecha: fechaActual, plataforma: r.plataforma });
-                for (const ex of existentes) {
-                    await ex.deleteOne();
-                }
-                
-                await MetricaSocial.create({
-                    fecha: fechaActual,
-                    plataforma: r.plataforma,
-                    seguidores: r.seguidores,
-                    alcance: r.alcance,
-                    interacciones: r.interacciones
-                });
-            }
+        const cronSecret = process.env.CRON_SECRET;
+        if (cronSecret && req.headers.authorization !== `Bearer ${cronSecret}`) {
+            return res.status(401).json({ success: false, message: 'No autorizado para ejecutar cron' });
         }
-        
-        // Sincronizar posts
-        const postsFb = await fetchFacebookPosts();
-        const postsIg = await fetchInstagramPosts();
-        const postsYt = await fetchYouTubeVideos();
-        const postsTk = await fetchTikTokVideos();
-        
-        const listadosPosts = [postsFb, postsIg, postsYt, postsTk];
-        
-        for (const listado of listadosPosts) {
-            if (listado.success && listado.data && listado.data.length > 0) {
-                for (const post of listado.data) {
-                    await db.raw(`
-                        INSERT INTO publicaciones_sociales (plataforma, post_id, url, titulo, fecha_publicacion, vistas, likes, comentarios, imagen_url)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT (post_id) 
-                        DO UPDATE SET 
-                            vistas = EXCLUDED.vistas,
-                            likes = EXCLUDED.likes,
-                            comentarios = EXCLUDED.comentarios,
-                            imagen_url = EXCLUDED.imagen_url,
-                            updated_at = NOW()
-                    `, [post.plataforma, post.post_id, post.url, post.titulo, post.fecha_publicacion, post.vistas, post.likes, post.comentarios, post.imagen_url]);
-                }
-            }
-        }
-        
-        res.json({ success: true, message: 'Métricas y posts actualizados correctamente' });
+
+        const { syncAllSocialData } = require('../services/socialSync');
+        const summary = await syncAllSocialData();
+        res.json({
+            success: true,
+            message: 'Sincronización automática ejecutada',
+            data: summary
+        });
     } catch (error) {
+        console.error('Error en cron de métricas sociales:', error);
+        res.status(500).json({ success: false, message: 'Error en cron de sincronización', error: error.message });
+    }
+});
+
+// Ruta para forzar actualización manual de métricas desde el panel admin
+router.post('/sync', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
+    try {
+        const { syncAllSocialData } = require('../services/socialSync');
+        const summary = await syncAllSocialData();
+        res.json({
+            success: true,
+            message: 'Métricas y posts actualizados correctamente',
+            data: summary
+        });
+    } catch (error) {
+        console.error('Error en sincronización manual:', error);
         res.status(500).json({ success: false, message: 'Error al sincronizar', error: error.message });
     }
 });
