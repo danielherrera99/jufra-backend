@@ -79,6 +79,7 @@ router.get('/landing', async (req, res) => {
             image_url: p.imagen_url,
             likes: String(p.likes || 0),
             comments: String(p.comentarios || 0),
+            vistas: String(p.vistas || 0),
             link: p.url,
             created_at: p.fecha_publicacion,
             activo: p.activo,
