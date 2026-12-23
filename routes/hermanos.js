@@ -494,75 +494,134 @@ router.post('/comunicacion/masivo', proteger, autorizarRoles('admin', 'consejo')
             destinatarios = usuarios.map(u => ({ email: u.email, name: u.nombre }));
         }
 
-        // Usar Brevo API
+        const emailUser = process.env.EMAIL_USER || 'jufrapomalca@gmail.com';
+        const emailPass = process.env.EMAIL_PASS || 'gglvrdhmydjlnocq';
+        const htmlContent = `
+            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; color: #1c120c; max-width: 560px; margin: 0 auto; border: 1px solid #e7ddd2; border-radius: 14px; overflow: hidden; background: #ffffff;">
+                <div style="height: 4px; background: #c2410c;"></div>
+                <div style="background: #1a100b; color: #ffffff; padding: 22px 20px; text-align: center;">
+                    <h1 style="margin: 0; font-size: 20px; font-weight: 800;">Comunicado JUFRA Pomalca</h1>
+                    <p style="margin: 4px 0 0; font-size: 11px; color: #f59e0b; letter-spacing: 0.12em; text-transform: uppercase; font-weight: 700;">Juventud Franciscana del Perú</p>
+                </div>
+                <div style="padding: 24px; font-size: 14.5px; color: #4a392f;">
+                    ${String(mensaje)
+                        .replace(/&/g, '&amp;')
+                        .replace(/</g, '&lt;')
+                        .replace(/>/g, '&gt;')
+                        .replace(/\n/g, '<br>')}
+                </div>
+                <div style="background: #faf7f2; padding: 14px 20px; font-size: 11.5px; color: #7c6557; text-align: center; border-top: 1px solid #ede4da;">
+                    <p style="margin: 0 0 3px; font-weight: 600; color: #4a392f;">Parroquia María del Perpetuo Socorro · Pomalca, Chiclayo</p>
+                    <p style="margin: 0;">Mensaje oficial enviado desde el Portal Fraterno de JUFRA.</p>
+                </div>
+            </div>
+        `;
+
+        let enviado = false;
+        let brevoErrorMsg = '';
+        let gmailErrorMsg = '';
+
+        // 1. Intentar con Brevo API si está configurada
         if (process.env.BREVO_API_KEY) {
-            const response = await fetch('https://api.brevo.com/v3/smtp/email', {
-                method: 'POST',
-                headers: {
-                    'accept': 'application/json',
-                    'api-key': process.env.BREVO_API_KEY,
-                    'content-type': 'application/json'
-                },
-                body: JSON.stringify({
-                    sender: {
-                        name: 'JUFRA App',
-                        email: process.env.EMAIL_USER || 'jufrapomalca@gmail.com'
-                    },
-                    to: destinatarios,
-                    subject: asunto,
-                    htmlContent: `
-                        <div style="font-family: sans-serif; line-height: 1.6; color: #333;">
-                            <div style="background: #624b2b; color: white; padding: 20px; text-align: center;">
-                                <h1>Comunicado JUFRA</h1>
-                            </div>
-                            <div style="padding: 20px; border: 1px solid #eee;">
-                                ${mensaje.replace(/\n/g, '<br>')}
-                            </div>
-                            <div style="padding: 10px; font-size: 11px; color: #777; text-align: center;">
-                                <p>Este es un correo oficial enviado desde el panel administrativo de JUFRA.</p>
-                            </div>
-                        </div>
-                    `
-                })
-            });
-
-            if (!response.ok) {
-                const errorData = await response.json();
-                console.error('Error detallado de Brevo:', errorData);
-                return res.status(response.status).json({
-                    success: false,
-                    message: 'Brevo API rechazó el envío',
-                    error: errorData.message || 'Error desconocido en el proveedor de correo'
-                });
-            }
-
-            // Registrar en historial
             try {
-                await db('comunicaciones_historial').insert({
-                    canal: 'correo',
-                    filtro: filtro || 'todos',
-                    asunto: String(asunto).trim(),
-                    mensaje: String(mensaje).trim(),
-                    destinatarios_resumen: resumenAudiencia || (filtro === 'manual' ? correoManual : `${destinatarios.length} destinatario(s)`),
-                    destinatarios_count: destinatarios.length,
-                    fraternidad_id: esNacional ? null : resolveTargetFraternidadId(req),
-                    es_nacional: esNacional,
-                    enviado_por: req.usuario.id || req.usuario._id
+                const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+                    method: 'POST',
+                    headers: {
+                        'accept': 'application/json',
+                        'api-key': process.env.BREVO_API_KEY,
+                        'content-type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        sender: {
+                            name: 'JUFRA Pomalca',
+                            email: emailUser
+                        },
+                        to: destinatarios,
+                        subject: asunto,
+                        htmlContent
+                    })
                 });
-            } catch (histErr) {
-                console.warn('No se pudo guardar en historial de comunicación:', histErr.message);
-            }
 
-            return res.status(200).json({ 
-                success: true, 
-                message: `Comunicado enviado exitosamente a ${destinatarios.length} destinatario(s).` 
-            });
-        } else {
-            return res.status(500).json({ 
-                success: false, 
-                message: 'La configuración de envío de correos (Brevo) no está disponible en el servidor.' 
+                if (response.ok) {
+                    enviado = true;
+                } else {
+                    const errorData = await response.json().catch(() => ({}));
+                    brevoErrorMsg = errorData.message || `HTTP ${response.status}`;
+                    console.warn('Brevo API rechazó el envío, intentando fallback Gmail:', brevoErrorMsg);
+                }
+            } catch (brevoErr) {
+                brevoErrorMsg = brevoErr.message;
+                console.warn('Error de red con Brevo API, intentando fallback Gmail:', brevoErrorMsg);
+            }
+        }
+
+        // 2. Fallback automático a Gmail Nodemailer (SSL 465) si Brevo falla o bloquea IP
+        if (!enviado && emailPass && emailUser) {
+            try {
+                const nodemailer = require('nodemailer');
+                const transporter = nodemailer.createTransport({
+                    host: 'smtp.gmail.com',
+                    port: 465,
+                    secure: true,
+                    auth: {
+                        user: emailUser,
+                        pass: emailPass
+                    }
+                });
+
+                const emails = destinatarios.map(d => d.email).filter(Boolean);
+                if (emails.length === 1) {
+                    await transporter.sendMail({
+                        from: `"JUFRA Pomalca" <${emailUser}>`,
+                        to: emails[0],
+                        subject: asunto,
+                        html: htmlContent
+                    });
+                } else {
+                    await transporter.sendMail({
+                        from: `"JUFRA Pomalca" <${emailUser}>`,
+                        to: emailUser,
+                        bcc: emails,
+                        subject: asunto,
+                        html: htmlContent
+                    });
+                }
+                enviado = true;
+            } catch (gmailErr) {
+                gmailErrorMsg = gmailErr.message;
+                console.error('Error en fallback Gmail Nodemailer:', gmailErrorMsg);
+            }
+        }
+
+        if (!enviado) {
+            return res.status(502).json({
+                success: false,
+                message: 'No se pudo enviar el correo en este momento.',
+                error: brevoErrorMsg || gmailErrorMsg || 'Configuración de correo no disponible en el servidor.'
             });
         }
+
+        // Registrar en historial
+        try {
+            await db('comunicaciones_historial').insert({
+                canal: 'correo',
+                filtro: filtro || 'todos',
+                asunto: String(asunto).trim(),
+                mensaje: String(mensaje).trim(),
+                destinatarios_resumen: resumenAudiencia || (filtro === 'manual' ? correoManual : `${destinatarios.length} destinatario(s)`),
+                destinatarios_count: destinatarios.length,
+                fraternidad_id: esNacional ? null : resolveTargetFraternidadId(req),
+                es_nacional: esNacional,
+                enviado_por: req.usuario.id || req.usuario._id
+            });
+        } catch (histErr) {
+            console.warn('No se pudo guardar en historial de comunicación:', histErr.message);
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: `Comunicado enviado exitosamente a ${destinatarios.length} destinatario(s).`
+        });
     } catch (error) {
         console.error('Error en envío masivo:', error);
         res.status(500).json({
