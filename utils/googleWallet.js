@@ -104,13 +104,31 @@ function buildMerchantLocations(fraternidad, upcomingEvents = []) {
     return locations;
 }
 
+function extractIsoDatePart(raw) {
+    if (!raw) return null;
+    if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+        return raw.toISOString().split('T')[0];
+    }
+    const str = String(raw).trim();
+    const match = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (match) {
+        return `${match[1]}-${match[2]}-${match[3]}`;
+    }
+    const parsed = new Date(str);
+    if (!Number.isNaN(parsed.getTime())) {
+        return parsed.toISOString().split('T')[0];
+    }
+    return null;
+}
+
 function formatShortDate(raw) {
-    if (!raw) return '';
-    const match = String(raw).match(/^(\d{4})-(\d{2})-(\d{2})/);
-    if (!match) return '';
+    const isoDate = extractIsoDatePart(raw);
+    if (!isoDate) return '';
+    const [, , monthStr, dayStr] = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/) || [];
+    if (!monthStr || !dayStr) return '';
     const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-    const mIdx = parseInt(match[2], 10) - 1;
-    return `${match[3]} ${months[mIdx] || match[2]}`;
+    const mIdx = parseInt(monthStr, 10) - 1;
+    return `${dayStr} ${months[mIdx] || monthStr}`;
 }
 
 /**
@@ -506,10 +524,20 @@ function generateEventTicketSaveUrl({ evento, usuario, fraternidad }) {
         const classId = `${creds.issuerId}.jufra_evento_${eventoIdClean}`;
         const objectId = `${creds.issuerId}.jufra_ticket_${eventoIdClean}_${userIdClean}`;
 
-        const dateStr = evento.fecha ? String(evento.fecha).split('T')[0] : new Date().toISOString().split('T')[0];
-        const horaMatch = String(evento.hora || '').match(/^(\d{1,2}):(\d{2})/);
-        const hh = horaMatch ? horaMatch[1].padStart(2, '0') : '09';
-        const mm = horaMatch ? horaMatch[2] : '00';
+        const dateStr = extractIsoDatePart(evento.fecha) || new Date().toISOString().split('T')[0];
+        const rawHora = String(evento.hora || '').trim();
+        const horaMatch = rawHora.match(/(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i);
+        let hhNum = horaMatch ? parseInt(horaMatch[1], 10) : 9;
+        let mmNum = horaMatch ? parseInt(horaMatch[2], 10) : 0;
+        if (horaMatch?.[3]) {
+            const meridiem = horaMatch[3].toLowerCase();
+            if (meridiem === 'pm' && hhNum < 12) hhNum += 12;
+            if (meridiem === 'am' && hhNum === 12) hhNum = 0;
+        }
+        if (Number.isNaN(hhNum) || hhNum < 0 || hhNum > 23) hhNum = 9;
+        if (Number.isNaN(mmNum) || mmNum < 0 || mmNum > 59) mmNum = 0;
+        const hh = String(hhNum).padStart(2, '0');
+        const mm = String(mmNum).padStart(2, '0');
         const startIso = `${dateStr}T${hh}:${mm}:00-05:00`;
 
         const lat = parseFloat(evento?.ubicacion?.lat ?? evento?.latitud);
