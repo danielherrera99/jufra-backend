@@ -494,27 +494,208 @@ router.post('/comunicacion/masivo', proteger, autorizarRoles('admin', 'consejo')
             destinatarios = usuarios.map(u => ({ email: u.email, name: u.nombre }));
         }
 
+        const escapeHtml = (value) => String(value || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+
+        let fratNombre = 'JUFRA Pomalca';
+        const targetFratId = esNacional ? null : resolveTargetFraternidadId(req);
+        if (targetFratId) {
+            try {
+                const fratRow = await db('fraternidades').where('id', targetFratId).select('nombre').first();
+                if (fratRow?.nombre) {
+                    const cleanName = fratRow.nombre.trim();
+                    fratNombre = cleanName.toUpperCase().startsWith('JUFRA') ? cleanName : `JUFRA ${cleanName}`;
+                }
+            } catch (fErr) {}
+        }
+
         const emailUser = process.env.EMAIL_USER || 'jufrapomalca@gmail.com';
         const emailPass = process.env.EMAIL_PASS || 'gglvrdhmydjlnocq';
+        const portalUrl = (process.env.FRONTEND_URL || 'https://jufrapomalca.vercel.app').replace(/\/+$/, '');
+        const logoUrl = `${portalUrl}/logo_jufra.png`;
+        const whatsappUrl = `https://wa.me/51981574685?text=${encodeURIComponent(`¡Paz y bien! Respondo al comunicado "${String(asunto).trim()}" de ${esNacional ? 'JUFRA Perú' : fratNombre}.`)}`;
+        const currentYear = new Date().getFullYear();
+        const fechaFormateada = new Date().toLocaleDateString('es-ES', {
+            day: 'numeric',
+            month: 'long',
+            year: 'numeric',
+            timeZone: 'America/Lima'
+        });
+
+        const accentStripeColor = esNacional ? '#1D4ED8' : '#C2410C';
+        const badgeBgColor = esNacional ? '#1E3A8A' : '#7C2D12';
+        const badgeTextColor = esNacional ? '#DBEAFE' : '#FCD34D';
+        const alcanceTexto = esNacional
+            ? 'COMUNICADO NACIONAL · JUFRA PERÚ'
+            : `COMUNICADO LOCAL · ${fratNombre.toUpperCase()}`;
+        const remitenteTexto = esNacional
+            ? 'Consejo Nacional · JUFRA Perú'
+            : `Consejo Local · ${fratNombre}`;
+
+        const nombreDestinatario = destinatarios.length === 1
+            ? (destinatarios[0].name || 'hermano(a)')
+            : 'hermanos(as)';
+
+        const parrafos = String(mensaje)
+            .replace(/\r\n/g, '\n')
+            .trim()
+            .split(/\n{2,}/)
+            .filter(Boolean);
+
+        const mensajeHtml = (parrafos.length > 0 ? parrafos : [String(mensaje)])
+            .map((p) => `<p class="email-body" style="margin:0 0 14px; font-size:14.5px; line-height:1.65; color:#4A392F;">${escapeHtml(p).replace(/\n/g, '<br />')}</p>`)
+            .join('\n              ');
+
+        const asuntoEscapado = escapeHtml(String(asunto).trim());
+        const nombreEscapado = escapeHtml(nombreDestinatario);
+        const alcanceEscapado = escapeHtml(alcanceTexto);
+        const remitenteEscapado = escapeHtml(remitenteTexto);
+        const headerBrandEscapado = escapeHtml(esNacional ? 'JUFRA Perú' : fratNombre);
+
         const htmlContent = `
-            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; color: #1c120c; max-width: 560px; margin: 0 auto; border: 1px solid #e7ddd2; border-radius: 14px; overflow: hidden; background: #ffffff;">
-                <div style="height: 4px; background: #c2410c;"></div>
-                <div style="background: #1a100b; color: #ffffff; padding: 22px 20px; text-align: center;">
-                    <h1 style="margin: 0; font-size: 20px; font-weight: 800;">Comunicado JUFRA Pomalca</h1>
-                    <p style="margin: 4px 0 0; font-size: 11px; color: #f59e0b; letter-spacing: 0.12em; text-transform: uppercase; font-weight: 700;">Juventud Franciscana del Perú</p>
-                </div>
-                <div style="padding: 24px; font-size: 14.5px; color: #4a392f;">
-                    ${String(mensaje)
-                        .replace(/&/g, '&amp;')
-                        .replace(/</g, '&lt;')
-                        .replace(/>/g, '&gt;')
-                        .replace(/\n/g, '<br>')}
-                </div>
-                <div style="background: #faf7f2; padding: 14px 20px; font-size: 11.5px; color: #7c6557; text-align: center; border-top: 1px solid #ede4da;">
-                    <p style="margin: 0 0 3px; font-weight: 600; color: #4a392f;">Parroquia María del Perpetuo Socorro · Pomalca, Chiclayo</p>
-                    <p style="margin: 0;">Mensaje oficial enviado desde el Portal Fraterno de JUFRA.</p>
-                </div>
-            </div>
+<!DOCTYPE html>
+<html lang="es" xml:lang="es" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Language" content="es" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="x-apple-disable-message-reformatting" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="supported-color-schemes" content="light dark" />
+  <title>${asuntoEscapado} - JUFRA</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .email-bg { background-color: #140E0B !important; }
+      .email-card { background-color: #211814 !important; border-color: #3B2C24 !important; }
+      .email-title { color: #FAF5EF !important; }
+      .email-body { color: #D8C9BC !important; }
+      .email-muted { color: #A89688 !important; }
+      .email-callout { background-color: #281C15 !important; }
+      .email-footer { background-color: #1A120E !important; border-top-color: #33251D !important; }
+      .email-wa-btn { background-color: #14291D !important; border-color: #1F5135 !important; color: #86EFAC !important; }
+    }
+    @media only screen and (max-width: 600px) {
+      .email-pad { padding: 24px 20px !important; }
+      .email-header-pad { padding: 24px 20px !important; }
+      .email-headline { font-size: 20px !important; }
+      .email-cta { display: block !important; text-align: center !important; }
+    }
+  </style>
+</head>
+<body class="email-bg" style="margin:0; padding:0; background-color:#F4EEE7; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing:antialiased;">
+  <div style="display:none; font-size:1px; color:#F4EEE7; line-height:1px; max-height:0; max-width:0; opacity:0; overflow:hidden; mso-hide:all;">
+    Comunicado oficial de JUFRA: ${asuntoEscapado}. Ábrelo para leer el mensaje completo del Consejo.
+  </div>
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="email-bg" style="width:100%; background-color:#F4EEE7;">
+    <tr>
+      <td align="center" style="padding:36px 16px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="email-card" style="max-width:580px; width:100%; margin:0 auto; background-color:#FFFFFF; border:1px solid #E7DDD2; border-radius:16px; overflow:hidden; box-shadow:0 12px 32px -18px rgba(28,18,12,0.22);">
+
+          <tr>
+            <td style="height:4px; line-height:4px; font-size:4px; background-color:${accentStripeColor};">&nbsp;</td>
+          </tr>
+
+          <tr>
+            <td class="email-header-pad" style="background-color:#1A100B; padding:26px 32px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td valign="middle" width="54">
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                      <tr>
+                        <td align="center" style="width:46px; height:46px; background-color:#FFFFFF; border-radius:12px; padding:5px;">
+                          <img src="${logoUrl}" width="36" height="36" alt="Escudo JUFRA Pomalca" style="display:block; width:36px; height:36px; object-fit:contain; border:0;" />
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                  <td valign="middle" style="padding-left:6px;">
+                    <p style="margin:0 0 2px; font-size:17px; line-height:1.2; font-weight:800; color:#FFFFFF; letter-spacing:-0.01em;">
+                      ${headerBrandEscapado}
+                    </p>
+                    <p style="margin:0; font-size:10.5px; line-height:1.3; font-weight:700; color:#F59E0B; letter-spacing:0.12em; text-transform:uppercase;">
+                      Juventud Franciscana del Perú
+                    </p>
+                  </td>
+                </tr>
+              </table>
+
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:18px;">
+                <tr>
+                  <td style="background-color:${badgeBgColor}; border-radius:999px; padding:5px 12px;">
+                    <p style="margin:0; font-size:10px; line-height:1.2; font-weight:800; letter-spacing:0.11em; color:${badgeTextColor}; text-transform:uppercase;">
+                      ${alcanceEscapado}
+                    </p>
+                  </td>
+                  <td style="padding-left:10px;">
+                    <p style="margin:0; font-size:11.5px; color:#C4B5A8;">
+                      ${fechaFormateada}
+                    </p>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <tr>
+            <td class="email-pad" style="padding:32px 34px 28px;">
+              <h1 class="email-title email-headline" style="margin:0 0 18px; font-size:23px; line-height:1.28; font-weight:800; color:#1C120C; letter-spacing:-0.015em;">
+                ${asuntoEscapado}
+              </h1>
+
+              <p class="email-body" style="margin:0 0 14px; font-size:14.5px; line-height:1.65; color:#4A392F;">
+                ¡Paz y bien, <strong class="email-title" style="color:#1C120C;">${nombreEscapado}</strong>!
+              </p>
+
+              ${mensajeHtml}
+
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%; margin-top:24px; padding-top:18px; border-top:1px solid #EDE4DA;">
+                <tr>
+                  <td>
+                    <p class="email-muted" style="margin:0 0 3px; font-size:12px; color:#7C6557;">
+                      Con cariño fraterno en San Francisco y Santa Clara,
+                    </p>
+                    <p class="email-title" style="margin:0; font-size:14px; font-weight:800; color:#1C120C;">
+                      ${remitenteEscapado}
+                    </p>
+                  </td>
+                </tr>
+              </table>
+
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:22px; width:100%;">
+                <tr>
+                  <td>
+                    <a href="${portalUrl}" target="_blank" rel="noopener noreferrer" class="email-cta" style="display:inline-block; padding:11px 22px; font-size:13px; font-weight:700; color:#FFFFFF; background-color:#C2410C; border-radius:10px; text-decoration:none; margin-right:8px; margin-bottom:8px;">
+                      Ir al Portal Fraterno
+                    </a>
+                    <a href="${whatsappUrl}" target="_blank" rel="noopener noreferrer" class="email-wa-btn email-cta" style="display:inline-block; padding:10px 18px; font-size:12.5px; font-weight:700; color:#15803D; background-color:#F0FDF4; border:1px solid #BBF7D0; border-radius:10px; text-decoration:none; margin-bottom:8px;">
+                      Responder por WhatsApp
+                    </a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <tr>
+            <td align="center" class="email-footer" style="background-color:#FAF7F2; border-top:1px solid #EDE4DA; padding:18px 24px;">
+              <p class="email-body" style="margin:0 0 4px; font-size:12px; line-height:1.4; font-weight:600; color:#4A392F;">
+                Parroquia María del Perpetuo Socorro · Pomalca, Chiclayo
+              </p>
+              <p class="email-muted" style="margin:0; font-size:11px; line-height:1.45; color:#7C6557;">
+                &copy; ${currentYear} JUFRA Pomalca · Mensaje oficial enviado desde el Centro de Comunicación
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
         `;
 
         let enviado = false;
@@ -533,7 +714,7 @@ router.post('/comunicacion/masivo', proteger, autorizarRoles('admin', 'consejo')
                     },
                     body: JSON.stringify({
                         sender: {
-                            name: 'JUFRA Pomalca',
+                            name: esNacional ? 'JUFRA Perú' : fratNombre,
                             email: emailUser
                         },
                         to: destinatarios,
@@ -569,17 +750,18 @@ router.post('/comunicacion/masivo', proteger, autorizarRoles('admin', 'consejo')
                     }
                 });
 
+                const senderLabel = esNacional ? 'JUFRA Perú' : fratNombre;
                 const emails = destinatarios.map(d => d.email).filter(Boolean);
                 if (emails.length === 1) {
                     await transporter.sendMail({
-                        from: `"JUFRA Pomalca" <${emailUser}>`,
+                        from: `"${senderLabel}" <${emailUser}>`,
                         to: emails[0],
                         subject: asunto,
                         html: htmlContent
                     });
                 } else {
                     await transporter.sendMail({
-                        from: `"JUFRA Pomalca" <${emailUser}>`,
+                        from: `"${senderLabel}" <${emailUser}>`,
                         to: emailUser,
                         bcc: emails,
                         subject: asunto,
@@ -610,7 +792,7 @@ router.post('/comunicacion/masivo', proteger, autorizarRoles('admin', 'consejo')
                 mensaje: String(mensaje).trim(),
                 destinatarios_resumen: resumenAudiencia || (filtro === 'manual' ? correoManual : `${destinatarios.length} destinatario(s)`),
                 destinatarios_count: destinatarios.length,
-                fraternidad_id: esNacional ? null : resolveTargetFraternidadId(req),
+                fraternidad_id: targetFratId,
                 es_nacional: esNacional,
                 enviado_por: req.usuario.id || req.usuario._id
             });
