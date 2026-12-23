@@ -3,6 +3,7 @@ const router = express.Router();
 const db = require('../db');
 const HistorialHermano = require('../models/HistorialHermano');
 const { proteger, autorizarRoles } = require('../middleware/auth');
+const { registrarAuditoria } = require('../utils/auditoria');
 const {
     isSuperAdmin,
     getUserFraternidadId,
@@ -529,6 +530,21 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) 
             )
             .first();
 
+        await registrarAuditoria({
+            usuario: req.usuario,
+            accion: 'REGISTRO EN PADRÓN',
+            area: 'padron',
+            modulo: 'Padrón',
+            descripcion: `Registró ficha fraterna en Padrón Maestro`,
+            detalles: {
+                dni: sanitized.dni,
+                nombres: `${sanitized.nombres} ${sanitized.apellidoPaterno || ''}`.trim(),
+                etapa: sanitized.etapaActual,
+                estado: sanitized.estadoActual
+            },
+            fraternidadId
+        });
+
         res.status(201).json({
             success: true,
             message: 'Ficha registrada correctamente en el padrón maestro.',
@@ -587,6 +603,21 @@ router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res
         const updatedPg = await db('historial_hermanos').where('id', req.params.id).first();
         await syncHistorialToUsuario(updatedPg);
 
+        await registrarAuditoria({
+            usuario: req.usuario,
+            accion: 'MODIFICACIÓN EN PADRÓN',
+            area: 'padron',
+            modulo: 'Padrón',
+            descripcion: `Actualización de ficha fraterna en Padrón Maestro`,
+            detalles: {
+                dni: updatedPg?.dni || existing.dni,
+                nombres: `${updatedPg?.nombres || existing.nombres} ${updatedPg?.apellido_paterno || ''}`.trim(),
+                etapa: updatedPg?.etapa_actual,
+                estado: updatedPg?.estado_actual
+            },
+            fraternidadId: updatedPg?.fraternidad_id || existing.fraternidad_id
+        });
+
         const enriched = await db('historial_hermanos as h')
             .leftJoin('usuarios as u', 'u.persona_id', 'h.id')
             .leftJoin('fraternidades as f', 'f.id', 'h.fraternidad_id')
@@ -634,6 +665,19 @@ router.delete('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, 
 
         await db('usuarios').where('persona_id', req.params.id).update({ persona_id: null });
         await db('historial_hermanos').where('id', req.params.id).del();
+
+        await registrarAuditoria({
+            usuario: req.usuario,
+            accion: 'FICHA ELIMINADA DE PADRÓN',
+            area: 'padron',
+            modulo: 'Padrón',
+            descripcion: `Eliminó ficha fraterna de Padrón Maestro`,
+            detalles: {
+                dni: existing.dni,
+                nombres: `${existing.nombres} ${existing.apellido_paterno || ''}`.trim()
+            },
+            fraternidadId: existing.fraternidad_id
+        });
 
         res.status(200).json({
             success: true,

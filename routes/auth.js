@@ -239,7 +239,8 @@ router.post('/registro', [
             contactoEmergencia: contactoEmergencia || existingHist?.contacto_emergencia || undefined,
             nombreContactoEmergencia: nombreContactoEmergencia || existingHist?.nombre_contacto_emergencia || undefined,
             fraternidadId: fraternidadIdToAssign,
-            activo: false
+            activo: false,
+            estadoAcceso: 'pendiente'
         });
 
         // Generar código QR para el usuario
@@ -260,6 +261,21 @@ router.post('/registro', [
                 .whereNull('usuario_id')
                 .update({ usuario_id: usuario._id });
         }
+
+        const { registrarAuditoria } = require('../utils/auditoria');
+        await registrarAuditoria({
+            usuario,
+            accion: 'SOLICITUD DE ACCESO',
+            area: 'accesos',
+            modulo: 'Accesos',
+            descripcion: `Nueva solicitud de registro al panel de ${finalNombre} ${finalApellido}`,
+            detalles: {
+                username: cleanUsername,
+                dni: dniLimpio || null,
+                enPadron: Boolean(existingHist)
+            },
+            fraternidadId: fraternidadIdToAssign
+        });
 
         res.status(201).json({
             success: true,
@@ -344,9 +360,12 @@ router.post('/login', [
 
         // Verificar si el usuario está activo
         if (!usuario.activo) {
+            const wasRevoked = (usuario.estadoAcceso || usuario.estado_acceso) === 'revocado';
             return res.status(401).json({
                 success: false,
-                message: 'Tu cuenta está pendiente de aprobación o ha sido desactivada. Contacta al Consejo.'
+                message: wasRevoked
+                    ? 'Tu acceso al panel ha sido revocado. Contacta al Administrador de tu fraternidad.'
+                    : 'Tu cuenta está pendiente de aprobación o ha sido desactivada. Contacta al Consejo.'
             });
         }
 
@@ -376,6 +395,23 @@ router.post('/login', [
 
         // Generar token
         const token = generarToken(usuario._id);
+
+        const { registrarAuditoria } = require('../utils/auditoria');
+        const rolDesc = usuario.rol === 'admin'
+            ? 'Administrador'
+            : (usuario.rol === 'superadmin' || usuario.rol === 'admin_nacional')
+                ? 'Admin. Nacional'
+                : usuario.rol === 'consejo'
+                    ? 'Animador / Comisión'
+                    : 'Hermano';
+        await registrarAuditoria({
+            usuario,
+            accion: 'LOGIN EXITOSO',
+            area: 'accesos',
+            modulo: 'Accesos',
+            descripcion: `Inicio de sesión seguro en el panel administrativo (Rol: ${rolDesc})`,
+            fraternidadId: fratId || null
+        });
 
         res.status(200).json({
             success: true,

@@ -21,7 +21,8 @@ async function ensureMultiTenantSchema() {
                 'formaciones',
                 'documentos',
                 'galeria',
-                'mensajes'
+                'mensajes',
+                'solicitudes'
             ];
 
             for (const t of tablesWithFraternidad) {
@@ -140,10 +141,36 @@ async function ensureMultiTenantSchema() {
             try {
                 await db.raw('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS persona_id UUID UNIQUE REFERENCES historial_hermanos(id) ON DELETE SET NULL');
                 await db.raw('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS dni VARCHAR(20)');
+                await db.raw("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS estado_acceso VARCHAR(30) DEFAULT 'pendiente'");
                 await db.raw('CREATE INDEX IF NOT EXISTS idx_usuarios_persona_id ON usuarios (persona_id)');
+                await db.raw("UPDATE usuarios SET estado_acceso = 'activo' WHERE activo = true AND (estado_acceso IS NULL OR estado_acceso = 'pendiente')");
             } catch (uColErr) {
                 // Ignorar si ya existen
             }
+
+            try {
+                await db.raw("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS mensaje TEXT DEFAULT ''");
+            } catch (solErr) {
+                // Ignorar si ya existe
+            }
+
+            await db.raw(`
+                CREATE TABLE IF NOT EXISTS auditoria_accesos (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    usuario_id UUID REFERENCES usuarios(id) ON DELETE SET NULL,
+                    actor_nombre VARCHAR(180) NOT NULL DEFAULT '',
+                    actor_email VARCHAR(180) DEFAULT '',
+                    accion VARCHAR(80) NOT NULL,
+                    area VARCHAR(60) NOT NULL DEFAULT 'accesos',
+                    modulo VARCHAR(100) NOT NULL DEFAULT 'Accesos',
+                    descripcion TEXT NOT NULL,
+                    detalles JSONB,
+                    fraternidad_id UUID REFERENCES fraternidades(id) ON DELETE SET NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            `);
+            await db.raw('CREATE INDEX IF NOT EXISTS idx_auditoria_accesos_frat_created ON auditoria_accesos (fraternidad_id, created_at DESC)');
+            await db.raw('CREATE INDEX IF NOT EXISTS idx_auditoria_accesos_area ON auditoria_accesos (area)');
 
             try {
                 await db.raw('ALTER TABLE asistencias ADD COLUMN IF NOT EXISTS persona_id UUID REFERENCES historial_hermanos(id) ON DELETE SET NULL');

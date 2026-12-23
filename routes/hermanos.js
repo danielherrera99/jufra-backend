@@ -39,9 +39,15 @@ router.get('/', proteger, async (req, res) => {
             }
         }
 
-        const hermanos = await Usuario.find(query)
+        const rawHermanos = await Usuario.find(query)
             .select('-password')
             .sort({ nombre: 1 });
+
+        const hermanos = (esAdmin && req.query.pendientes === 'true')
+            ? rawHermanos.filter((h) => !['revocado', 'rechazado'].includes(String(h.estadoAcceso || h.estado_acceso || '').toLowerCase()))
+            : (esAdmin && req.query.todos === 'true')
+                ? rawHermanos.filter((h) => !['revocado', 'rechazado'].includes(String(h.estadoAcceso || h.estado_acceso || '').toLowerCase()))
+                : rawHermanos;
 
         res.status(200).json({
             success: true,
@@ -370,6 +376,14 @@ router.delete('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, 
             });
         }
 
+        const selfId = req.usuario._id || req.usuario.id;
+        if (String(hermano._id || hermano.id) === String(selfId)) {
+            return res.status(400).json({
+                success: false,
+                message: 'No puedes revocar ni eliminar tu propia cuenta mientras estás conectado.'
+            });
+        }
+
         // Si el usuario ya está inactivo (pendiente), eliminarlo físicamente
         if (!hermano.activo) {
             await Usuario.findByIdAndDelete(req.params.id);
@@ -379,8 +393,9 @@ router.delete('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, 
             });
         }
 
-        // Si el usuario está activo, desactivarlo (soft delete)
+        // Si el usuario está activo, desactivarlo (soft delete) sin reaparecer en pendientes
         hermano.activo = false;
+        hermano.estadoAcceso = 'revocado';
         await hermano.save();
 
         res.status(200).json({
