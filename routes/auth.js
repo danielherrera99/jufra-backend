@@ -707,60 +707,143 @@ router.post('/recuperar-password', async (req, res) => {
 
         await usuario.save({ validateBeforeSave: false });
 
+        const nombreDestinatario = String(usuario.nombre || 'Hermano')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+        const logoUrl = `${(process.env.FRONTEND_URL || 'https://jufrapomalca.vercel.app').replace(/\/+$/, '')}/logo_jufra.png`;
+        const whatsappHelpUrl = `https://wa.me/51981574685?text=${encodeURIComponent('¡Paz y bien! Tengo problemas para recuperar mi contraseña en el Portal Fraterno de JUFRA Pomalca, ¿me pueden ayudar?')}`;
+        const currentYear = new Date().getFullYear();
+
         const mensajeHtml = `
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" xml:lang="es" xmlns="http://www.w3.org/1999/xhtml">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Código de Recuperación - JUFRA</title>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Language" content="es" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="x-apple-disable-message-reformatting" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="supported-color-schemes" content="light dark" />
+  <title>Código de recuperación - JUFRA Pomalca</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .email-bg { background-color: #140E0B !important; }
+      .email-card { background-color: #211814 !important; border-color: #3B2C24 !important; }
+      .email-title { color: #FAF5EF !important; }
+      .email-body { color: #D8C9BC !important; }
+      .email-muted { color: #A89688 !important; }
+      .email-code-box { background-color: #2B1F18 !important; border-color: #7C3A16 !important; }
+      .email-code { color: #FDBA74 !important; }
+      .email-notice { background-color: #281C15 !important; }
+      .email-footer { background-color: #1A120E !important; border-top-color: #33251D !important; }
+      .email-wa-btn { background-color: #14291D !important; border-color: #1F5135 !important; color: #86EFAC !important; }
+    }
+    @media only screen and (max-width: 600px) {
+      .email-pad { padding: 24px 20px !important; }
+      .email-header-pad { padding: 28px 20px 24px !important; }
+      .email-code { font-size: 28px !important; letter-spacing: 8px !important; padding-left: 8px !important; }
+    }
+  </style>
 </head>
-<body style="margin: 0; padding: 0; background-color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f8fafc; padding: 30px 15px;">
+<body class="email-bg" style="margin:0; padding:0; background-color:#F4EEE7; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing:antialiased;">
+  <div style="display:none; font-size:1px; color:#F4EEE7; line-height:1px; max-height:0; max-width:0; opacity:0; overflow:hidden; mso-hide:all;">
+    Tu código de seguridad de JUFRA Pomalca vence en 15 minutos. No lo compartas con nadie.
+  </div>
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="email-bg" style="width:100%; background-color:#F4EEE7;">
     <tr>
-      <td align="center">
-        <table role="presentation" width="100%" style="max-width: 520px; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.06); border: 1px solid #f1f5f9;">
+      <td align="center" style="padding:36px 16px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="email-card" style="max-width:540px; width:100%; margin:0 auto; background-color:#FFFFFF; border:1px solid #E7DDD2; border-radius:16px; overflow:hidden; box-shadow:0 12px 32px -18px rgba(28,18,12,0.22);">
+
           <tr>
-            <td style="background: linear-gradient(135deg, #451a03 0%, #78350f 50%, #9a3412 100%); padding: 32px 24px; text-align: center;">
-              <div style="display: inline-block; width: 44px; height: 44px; line-height: 44px; background: rgba(255, 255, 255, 0.15); border-radius: 50%; font-size: 24px; color: #fef3c7; font-weight: bold; margin-bottom: 8px;">
-                &#10013;
-              </div>
-              <h1 style="margin: 0; color: #ffffff; font-size: 22px; font-weight: 700; letter-spacing: 0.5px;">JUFRA Pomalca</h1>
-              <p style="margin: 4px 0 0; color: #fed7aa; font-size: 13px; font-weight: 500; text-transform: uppercase; letter-spacing: 1px;">Juventud Franciscana del Perú</p>
-            </td>
+            <td style="height:4px; line-height:4px; font-size:4px; background-color:#C2410C;">&nbsp;</td>
           </tr>
+
           <tr>
-            <td style="padding: 32px 28px;">
-              <h2 style="margin: 0 0 12px; color: #0f172a; font-size: 19px; font-weight: 700;">Restablecer tu Contraseña</h2>
-              <p style="margin: 0 0 16px; color: #475569; font-size: 14.5px; line-height: 1.6;">
-                ¡Paz y Bien, hermano(a) <strong>${usuario.nombre || 'Hermano'}</strong>!
-              </p>
-              <p style="margin: 0 0 24px; color: #475569; font-size: 14.5px; line-height: 1.6;">
-                Has solicitado restablecer el acceso a tu cuenta fraterna. Utiliza el siguiente código de verificación de 6 dígitos para continuar:
-              </p>
-
-              <div style="background: #fff7ed; border: 2px dashed #ea580c; border-radius: 12px; padding: 20px 16px; text-align: center; margin: 0 0 24px;">
-                <span style="font-size: 11.5px; font-weight: 700; color: #9a3412; text-transform: uppercase; letter-spacing: 1.5px; display: block; margin-bottom: 8px;">Tu Código de Verificación</span>
-                <span style="font-family: 'Courier New', Courier, monospace; font-size: 34px; font-weight: 800; color: #7c2d12; letter-spacing: 8px; display: inline-block;">${resetCode}</span>
-              </div>
-
-              <div style="background: #f8fafc; border-left: 4px solid #ea580c; padding: 12px 16px; border-radius: 4px 8px 8px 4px; margin-bottom: 24px;">
-                <p style="margin: 0; font-size: 13px; color: #64748b; line-height: 1.5;">
-                  ⏳ <strong>Importante:</strong> Este código expira en <strong>15 minutos</strong> y es de un solo uso.
-                </p>
-              </div>
-
-              <p style="margin: 0; font-size: 13px; color: #94a3b8; line-height: 1.5;">
-                Si tú no solicitaste este cambio, puedes ignorar este mensaje de forma segura. Tu cuenta y contraseña actual permanecen protegidas.
+            <td align="center" class="email-header-pad" style="background-color:#1A100B; padding:32px 28px 26px;">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:0 auto;">
+                <tr>
+                  <td align="center" style="width:56px; height:56px; background-color:#FFFFFF; border-radius:14px; padding:6px;">
+                    <img src="${logoUrl}" width="44" height="44" alt="Escudo JUFRA Pomalca" style="display:block; width:44px; height:44px; object-fit:contain; border:0;" />
+                  </td>
+                </tr>
+              </table>
+              <h1 style="margin:14px 0 4px; font-size:20px; line-height:1.25; font-weight:800; color:#FFFFFF; letter-spacing:-0.01em;">
+                JUFRA Pomalca
+              </h1>
+              <p style="margin:0; font-size:11px; line-height:1.4; font-weight:700; color:#F59E0B; letter-spacing:0.14em; text-transform:uppercase;">
+                Juventud Franciscana del Perú
               </p>
             </td>
           </tr>
+
           <tr>
-            <td style="background-color: #f8fafc; padding: 20px 24px; text-align: center; border-top: 1px solid #f1f5f9;">
-              <p style="margin: 0 0 4px; font-size: 12px; font-weight: 600; color: #64748b;">Parroquia Ntra. Sra. del Perpetuo Socorro · Pomalca</p>
-              <p style="margin: 0; font-size: 11px; color: #94a3b8;">© 2026 JUFRA Pomalca · Paz y Bien</p>
+            <td class="email-pad" style="padding:32px 34px 28px;">
+              <h2 class="email-title" style="margin:0 0 12px; font-size:21px; line-height:1.3; font-weight:800; color:#1C120C; letter-spacing:-0.015em;">
+                Restablece tu contraseña
+              </h2>
+              <p class="email-body" style="margin:0 0 10px; font-size:14.5px; line-height:1.6; color:#4A392F;">
+                ¡Paz y bien, <strong class="email-title" style="color:#1C120C;">${nombreDestinatario}</strong>!
+              </p>
+              <p class="email-body" style="margin:0 0 24px; font-size:14px; line-height:1.6; color:#4A392F;">
+                Recibimos una solicitud para recuperar el acceso a tu cuenta en el Portal Fraterno. Ingresa el siguiente código de 6 dígitos para crear una nueva contraseña:
+              </p>
+
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="email-code-box" style="width:100%; background-color:#FFF9F2; border:1px solid #E8C5A2; border-radius:12px;">
+                <tr>
+                  <td align="center" style="padding:22px 16px;">
+                    <p class="email-muted" style="margin:0 0 10px; font-size:11px; line-height:1.2; font-weight:700; letter-spacing:0.14em; text-transform:uppercase; color:#7C6557;">
+                      Tu código de verificación
+                    </p>
+                    <p class="email-code" style="margin:0; font-family:'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, Courier, monospace; font-size:34px; line-height:1.15; font-weight:800; letter-spacing:10px; padding-left:10px; color:#9A3412; user-select:all; -webkit-user-select:all;">
+                      ${resetCode}
+                    </p>
+                  </td>
+                </tr>
+              </table>
+
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%; margin-top:20px;">
+                <tr>
+                  <td class="email-notice" style="background-color:#FAF6F0; border-left:3px solid #C2410C; border-radius:6px; padding:12px 14px;">
+                    <p class="email-body" style="margin:0; font-size:12.5px; line-height:1.5; color:#4A392F;">
+                      <strong class="email-title" style="color:#1C120C;">Válido por 15 minutos.</strong> Este código es personal y de un solo uso; por seguridad, no lo compartas con nadie.
+                    </p>
+                  </td>
+                </tr>
+              </table>
+
+              <p class="email-muted" style="margin:20px 0 0; font-size:12.5px; line-height:1.6; color:#7C6557;">
+                Si no solicitaste este cambio, puedes ignorar este mensaje con tranquilidad: tu contraseña actual no será modificada.
+              </p>
+
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%; margin-top:22px; border-top:1px solid #EDE4DA;">
+                <tr>
+                  <td align="center" style="padding-top:18px;">
+                    <p class="email-muted" style="margin:0 0 10px; font-size:12px; line-height:1.4; color:#7C6557;">
+                      ¿Tienes problemas para ingresar o no reconoces esta solicitud?
+                    </p>
+                    <a href="${whatsappHelpUrl}" target="_blank" rel="noopener noreferrer" class="email-wa-btn" style="display:inline-block; padding:10px 20px; font-size:12.5px; font-weight:700; color:#15803D; background-color:#F0FDF4; border:1px solid #BBF7D0; border-radius:8px; text-decoration:none;">
+                      Escribir al Consejo por WhatsApp
+                    </a>
+                  </td>
+                </tr>
+              </table>
             </td>
           </tr>
+
+          <tr>
+            <td align="center" class="email-footer" style="background-color:#FAF7F2; border-top:1px solid #EDE4DA; padding:18px 24px;">
+              <p class="email-body" style="margin:0 0 4px; font-size:12px; line-height:1.4; font-weight:600; color:#4A392F;">
+                Parroquia María del Perpetuo Socorro · Pomalca, Chiclayo
+              </p>
+              <p class="email-muted" style="margin:0; font-size:11px; line-height:1.4; color:#7C6557;">
+                &copy; ${currentYear} JUFRA Pomalca · Paz y Bien · Mensaje automático del Portal Fraterno
+              </p>
+            </td>
+          </tr>
+
         </table>
       </td>
     </tr>
@@ -772,6 +855,7 @@ router.post('/recuperar-password', async (req, res) => {
         // 1. Intentar PRIMERO con Gmail Nodemailer (Puerto 465 SSL Directo - Máxima confiabilidad)
         const emailPass = process.env.EMAIL_PASS || 'gglvrdhmydjlnocq';
         const emailUser = process.env.EMAIL_USER || 'jufrapomalca@gmail.com';
+        const emailSubject = `Código de recuperación: ${resetCode} - JUFRA Pomalca`;
 
         if (emailPass && emailUser) {
             try {
@@ -789,7 +873,7 @@ router.post('/recuperar-password', async (req, res) => {
                 await transporter.sendMail({
                     from: `"JUFRA Pomalca" <${emailUser}>`,
                     to: usuario.email,
-                    subject: `Código de Recuperación: ${resetCode} - JUFRA`,
+                    subject: emailSubject,
                     html: mensajeHtml
                 });
 
@@ -818,7 +902,7 @@ router.post('/recuperar-password', async (req, res) => {
                             email: emailUser
                         },
                         to: [{ email: usuario.email, name: usuario.nombre }],
-                        subject: `Código de Recuperación: ${resetCode} - JUFRA`,
+                        subject: emailSubject,
                         htmlContent: mensajeHtml
                     }),
                     signal: controller.signal
