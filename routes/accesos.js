@@ -6,11 +6,22 @@ const { proteger, autorizarRoles } = require('../middleware/auth');
 const { isSuperAdmin, isAllFilter, getUserFraternidadId } = require('../utils/multiTenantFilter');
 const { registrarAuditoria, normalizeArea } = require('../utils/auditoria');
 
-// Todas las rutas de Control de Accesos son exclusivas para el rol Administrador
-router.use(proteger, autorizarRoles('admin'));
+// Pendientes y Activos accesibles para Consejo y Administrador de cada fraternidad; Auditoría exclusiva SuperAdmin
+router.use(proteger, autorizarRoles('admin', 'consejo'));
 
 const ROLES_LOCALES = ['miembro', 'consejo', 'admin'];
+const ROLES_CONSEJO_ASIGNABLES = ['miembro', 'consejo'];
 const ROLES_NACIONALES = ['superadmin', 'admin_nacional'];
+
+function isLocalOrNationalAdmin(usuario) {
+    return isSuperAdmin(usuario) || String(usuario?.rol || '').toLowerCase() === 'admin';
+}
+
+function getAllowedRolesForCaller(usuario) {
+    if (isSuperAdmin(usuario)) return [...ROLES_LOCALES, ...ROLES_NACIONALES];
+    if (isLocalOrNationalAdmin(usuario)) return ROLES_LOCALES;
+    return ROLES_CONSEJO_ASIGNABLES;
+}
 
 function resolveScopedFraternidadId(req) {
     if (isSuperAdmin(req.usuario)) {
@@ -26,6 +37,7 @@ function canAdminTouchUser(req, targetUser) {
 
     const targetRole = String(targetUser.rol || '').toLowerCase();
     if (ROLES_NACIONALES.includes(targetRole)) return false;
+    if (!isLocalOrNationalAdmin(req.usuario) && targetRole === 'admin') return false;
 
     const adminFrat = getUserFraternidadId(req.usuario);
     const targetFrat = targetUser.fraternidad_id || targetUser.fraternidadId;
@@ -239,7 +251,7 @@ router.put('/usuarios/:id/aprobar', async (req, res) => {
         }
 
         const requestedRol = String(req.body?.rol || target.rol || 'miembro').toLowerCase().trim();
-        const allowedRoles = isSuperAdmin(req.usuario) ? [...ROLES_LOCALES, ...ROLES_NACIONALES] : ROLES_LOCALES;
+        const allowedRoles = getAllowedRolesForCaller(req.usuario);
         const finalRol = allowedRoles.includes(requestedRol) ? requestedRol : 'miembro';
 
         let codigoQr = target.codigo_qr;
@@ -307,10 +319,10 @@ router.put('/usuarios/:id/rol', async (req, res) => {
 
         const selfId = req.usuario._id || req.usuario.id;
         const nextRol = String(req.body?.rol || '').toLowerCase().trim();
-        const allowedRoles = isSuperAdmin(req.usuario) ? [...ROLES_LOCALES, ...ROLES_NACIONALES] : ROLES_LOCALES;
+        const allowedRoles = getAllowedRolesForCaller(req.usuario);
 
         if (!allowedRoles.includes(nextRol)) {
-            return res.status(400).json({ success: false, message: 'Rol no válido.' });
+            return res.status(403).json({ success: false, message: 'No tienes permiso para asignar este rol.' });
         }
         if (String(target.id) === String(selfId) && nextRol !== String(target.rol).toLowerCase()) {
             return res.status(400).json({
@@ -551,9 +563,15 @@ router.delete('/solicitudes/:id', async (req, res) => {
 
 // @route   GET /api/accesos/auditoria
 // @desc    Consultar historial cronológico de auditoría filtrado por fraternidad y área
-// @access  Private (Admin)
+// @access  Private (Solo Super Admin Nacional)
 router.get('/auditoria', async (req, res) => {
     try {
+        if (!isSuperAdmin(req.usuario)) {
+            return res.status(403).json({
+                success: false,
+                message: 'La sección de Auditoría es exclusiva de la Administración Nacional.'
+            });
+        }
         const targetFratId = resolveScopedFraternidadId(req);
         const areaParam = req.query?.area ? normalizeArea(req.query.area) : null;
         const limitVal = Math.min(Math.max(parseInt(req.query?.limit, 10) || 120, 10), 300);
@@ -596,9 +614,15 @@ router.get('/auditoria', async (req, res) => {
 
 // @route   DELETE /api/accesos/auditoria/limpiar
 // @desc    Limpiar registros antiguos de auditoría (por defecto > 30 días)
-// @access  Private (Admin)
+// @access  Private (Solo Super Admin Nacional)
 router.delete('/auditoria/limpiar', async (req, res) => {
     try {
+        if (!isSuperAdmin(req.usuario)) {
+            return res.status(403).json({
+                success: false,
+                message: 'La limpieza de Auditoría es exclusiva de la Administración Nacional.'
+            });
+        }
         const targetFratId = resolveScopedFraternidadId(req);
         const dias = req.query?.dias !== undefined ? parseInt(req.query.dias, 10) : 30;
         const safeDias = Number.isNaN(dias) || dias < 0 ? 30 : dias;
