@@ -8,6 +8,7 @@ function normalizeOrigin(origin) {
 
 const allowedOrigins = new Set([
     'https://jufrapomalca.vercel.app',
+    'https://jufrapomalca.onrender.com',
     ...(process.env.FRONTEND_URL
         ? String(process.env.FRONTEND_URL)
               .split(',')
