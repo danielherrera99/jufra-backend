@@ -4,6 +4,14 @@ const db = require('../db');
 const Asistencia = require('../models/Asistencia');
 const Usuario = require('../models/Usuario');
 const { proteger, autorizarRoles } = require('../middleware/auth');
+const { isSuperAdmin, getUserFraternidadId } = require('../utils/multiTenantFilter');
+
+function isCallerConsejoOrAdmin(usuario) {
+    if (!usuario) return false;
+    if (isSuperAdmin(usuario)) return true;
+    if (['admin', 'consejo'].includes(String(usuario.rol || '').toLowerCase())) return true;
+    return ['coordinador', 'vice-coordinador', 'secretario', 'tesorero', 'formador', 'animador'].includes(String(usuario.cargo || '').toLowerCase());
+}
 
 function formatPersonaDisplayName(a) {
     if (a?.persona) {
@@ -37,6 +45,10 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) 
                     message: 'Ficha del padrón no encontrada'
                 });
             }
+            const userFrat = getUserFraternidadId(req.usuario);
+            if (!isSuperAdmin(req.usuario) && userFrat && ficha.fraternidad_id && String(ficha.fraternidad_id) !== String(userFrat)) {
+                return res.status(403).json({ success: false, message: 'No puedes registrar asistencia de otra fraternidad' });
+            }
             fratId = ficha.fraternidad_id || fratId;
             if (!resolvedUsuarioId) {
                 const linkedUser = await db('usuarios').where('persona_id', ficha.id).select('id').first();
@@ -50,8 +62,13 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), async (req, res) 
                     message: 'Usuario no encontrado'
                 });
             }
+            const userFrat = getUserFraternidadId(req.usuario);
+            const hFrat = hermano.fraternidadId || hermano.fraternidad_id;
+            if (!isSuperAdmin(req.usuario) && userFrat && hFrat && String(hFrat) !== String(userFrat)) {
+                return res.status(403).json({ success: false, message: 'No puedes registrar asistencia de otra fraternidad' });
+            }
             resolvedPersonaId = hermano.personaId || hermano.persona_id || null;
-            fratId = hermano.fraternidadId || hermano.fraternidad_id || fratId;
+            fratId = hFrat || fratId;
         } else {
             return res.status(400).json({
                 success: false,
@@ -200,8 +217,8 @@ router.post('/lote', proteger, autorizarRoles('admin', 'consejo'), async (req, r
 
 // @route   POST /api/asistencia/qr
 // @desc    Registrar asistencia mediante código QR
-// @access  Private
-router.post('/qr', proteger, async (req, res) => {
+// @access  Private (Admin/Consejo)
+router.post('/qr', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
     try {
         const { qrData, tipoReunion } = req.body;
 
@@ -215,6 +232,15 @@ router.post('/qr', proteger, async (req, res) => {
             return res.status(404).json({
                 success: false,
                 message: 'Usuario no encontrado'
+            });
+        }
+
+        const userFrat = getUserFraternidadId(req.usuario);
+        const hFrat = hermano.fraternidadId || hermano.fraternidad_id;
+        if (!isSuperAdmin(req.usuario) && userFrat && hFrat && String(hFrat) !== String(userFrat)) {
+            return res.status(403).json({
+                success: false,
+                message: 'No puedes registrar asistencia QR de un hermano de otra fraternidad'
             });
         }
 
@@ -262,28 +288,43 @@ router.post('/qr', proteger, async (req, res) => {
 router.get('/', proteger, async (req, res) => {
     try {
         const { fecha, tipoReunion, usuario } = req.query;
+        const esSuper = isSuperAdmin(req.usuario);
+        const puedeVerOtros = isCallerConsejoOrAdmin(req.usuario);
+        const selfId = String(req.usuario._id || req.usuario.id);
 
         // Construir filtro
         const filtro = {};
         if (fecha) filtro.fecha = { $gte: new Date(fecha) };
         if (tipoReunion) filtro.tipoReunion = tipoReunion;
         if (usuario) {
-            const targetUser = await db('usuarios').where('id', usuario).select('id', 'persona_id').first();
+            if (!puedeVerOtros && String(usuario) !== selfId) {
+                return res.status(403).json({ success: false, message: 'No tienes permiso para ver asistencias de otros hermanos' });
+            }
+            const targetUser = await db('usuarios').where('id', usuario).select('id', 'persona_id', 'fraternidad_id').first();
+            const myFrat = getUserFraternidadId(req.usuario);
+            if (targetUser && !esSuper && myFrat && targetUser.fraternidad_id && String(targetUser.fraternidad_id) !== String(myFrat)) {
+                return res.status(403).json({ success: false, message: 'No tienes permiso sobre usuarios de otra fraternidad' });
+            }
             if (targetUser?.persona_id) {
                 filtro.$or = [{ usuario: targetUser.id }, { persona: targetUser.persona_id }];
             } else {
                 filtro.usuario = usuario;
             }
+        } else if (!puedeVerOtros) {
+            if (req.usuario.personaId || req.usuario.persona_id) {
+                filtro.$or = [{ usuario: selfId }, { persona: req.usuario.personaId || req.usuario.persona_id }];
+            } else {
+                filtro.usuario = selfId;
+            }
         }
 
         // Filtro Multi-Tenant: Superadmin puede ver todo o filtrar por fraternidadId, locales ven solo la suya
-        const esSuperAdmin = req.usuario.rol === 'superadmin' || req.usuario.rol === 'admin_nacional';
-        if (esSuperAdmin) {
+        if (esSuper) {
             if (req.query.fraternidadId && req.query.fraternidadId !== 'all-peru' && req.query.fraternidadId !== 'all') {
                 filtro.fraternidadId = req.query.fraternidadId;
             }
         } else {
-            const fratId = req.usuario.fraternidadId || req.usuario.fraternidad_id;
+            const fratId = getUserFraternidadId(req.usuario);
             if (fratId) {
                 filtro.fraternidadId = fratId;
             }
@@ -316,7 +357,17 @@ router.get('/', proteger, async (req, res) => {
 router.get('/estadisticas/:usuarioId', proteger, async (req, res) => {
     try {
         const { usuarioId } = req.params;
-        const targetUser = await db('usuarios').where('id', usuarioId).select('id', 'persona_id').first();
+        const selfId = String(req.usuario._id || req.usuario.id);
+        const puedeVerOtros = isCallerConsejoOrAdmin(req.usuario);
+        if (!puedeVerOtros && String(usuarioId) !== selfId) {
+            return res.status(403).json({ success: false, message: 'No tienes permiso para ver estadísticas de otros hermanos' });
+        }
+
+        const targetUser = await db('usuarios').where('id', usuarioId).select('id', 'persona_id', 'fraternidad_id').first();
+        const myFrat = getUserFraternidadId(req.usuario);
+        if (targetUser && !isSuperAdmin(req.usuario) && myFrat && targetUser.fraternidad_id && String(targetUser.fraternidad_id) !== String(myFrat)) {
+            return res.status(403).json({ success: false, message: 'No tienes permiso sobre usuarios de otra fraternidad' });
+        }
         const personaId = targetUser?.persona_id || null;
 
         const baseScope = (builder) => {
@@ -445,6 +496,11 @@ router.delete('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, 
         const reg = await Asistencia.findById(req.params.id);
         if (!reg) {
             return res.status(404).json({ success: false, message: 'Registro no encontrado' });
+        }
+        const myFrat = getUserFraternidadId(req.usuario);
+        const regFrat = reg.fraternidadId || reg.fraternidad_id;
+        if (!isSuperAdmin(req.usuario) && myFrat && regFrat && String(regFrat) !== String(myFrat)) {
+            return res.status(403).json({ success: false, message: 'No puedes eliminar asistencias de otra fraternidad' });
         }
         await reg.deleteOne();
         res.status(200).json({ success: true, message: 'Registro eliminado' });

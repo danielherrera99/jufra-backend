@@ -134,6 +134,28 @@ router.get('/admin/todas', proteger, autorizarRoles('admin', 'consejo'), async (
 router.get('/admin/chat/:user1Id/:user2Id', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
     try {
         const { user1Id, user2Id } = req.params;
+        const esSuper = isSuperAdmin(req.usuario);
+        const userFrat = getUserFraternidadId(req.usuario);
+
+        if (!esSuper) {
+            const participants = await db('usuarios')
+                .whereIn('id', [user1Id, user2Id])
+                .select('id', 'fraternidad_id', 'rol');
+            const belongs =
+                participants.length === 2 &&
+                participants.every((u) => {
+                    if (['superadmin', 'admin_nacional'].includes(String(u.rol || '').toLowerCase())) {
+                        return false;
+                    }
+                    return !userFrat || !u.fraternidad_id || String(u.fraternidad_id) === String(userFrat);
+                });
+            if (!belongs) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'No tienes permiso para leer conversaciones de otra fraternidad.'
+                });
+            }
+        }
 
         const mensajes = await Mensaje.find({
             $or: [
@@ -159,6 +181,17 @@ router.get('/:usuarioId', proteger, async (req, res) => {
     try {
         const miId = req.usuario._id;
         const otroId = req.params.usuarioId;
+
+        if (!isSuperAdmin(req.usuario)) {
+            const userFrat = getUserFraternidadId(req.usuario);
+            const otro = await db('usuarios').where('id', otroId).select('id', 'fraternidad_id').first();
+            if (otro && userFrat && otro.fraternidad_id && String(otro.fraternidad_id) !== String(userFrat)) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'No tienes permiso para acceder a mensajes de otra fraternidad'
+                });
+            }
+        }
 
         const mensajes = await Mensaje.find({
             $or: [
@@ -189,11 +222,27 @@ router.get('/:usuarioId', proteger, async (req, res) => {
 router.post('/', proteger, async (req, res) => {
     try {
         const { destinatarioId, contenido } = req.body;
+        if (!destinatarioId || !String(contenido || '').trim()) {
+            return res.status(400).json({ success: false, message: 'Destinatario y contenido son requeridos' });
+        }
+
+        const destinatario = await Usuario.findById(destinatarioId);
+        if (!destinatario || !destinatario.activo) {
+            return res.status(404).json({ success: false, message: 'Destinatario no encontrado o inactivo' });
+        }
+
+        if (!isSuperAdmin(req.usuario)) {
+            const userFrat = getUserFraternidadId(req.usuario);
+            const destFrat = destinatario.fraternidadId || destinatario.fraternidad_id;
+            if (userFrat && destFrat && String(userFrat) !== String(destFrat)) {
+                return res.status(403).json({ success: false, message: 'No puedes enviar mensajes a otra fraternidad' });
+            }
+        }
 
         const mensaje = await Mensaje.create({
             remitente: req.usuario._id,
             destinatario: destinatarioId,
-            contenido,
+            contenido: String(contenido).trim(),
             fraternidadId: getUserFraternidadId(req.usuario)
         });
 

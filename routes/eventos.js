@@ -250,6 +250,11 @@ router.delete('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, 
             return res.status(404).json({ success: false, message: 'Evento no encontrado' });
         }
 
+        const { canModifyItem } = require('../utils/multiTenantFilter');
+        if (!canModifyItem(req, evento)) {
+            return res.status(403).json({ success: false, message: 'No tienes permiso para eliminar este evento' });
+        }
+
         await evento.deleteOne();
 
         res.status(200).json({
@@ -270,6 +275,15 @@ router.delete('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, 
 // @access  Private (Admin/Consejo)
 router.put('/:id', proteger, autorizarRoles('admin', 'consejo', 'coordinador'), upload.single('imagen'), async (req, res) => {
     try {
+        const existenteEvento = await Evento.findById(req.params.id);
+        if (!existenteEvento) {
+            return res.status(404).json({ success: false, message: 'Evento no encontrado' });
+        }
+        const { canModifyItem } = require('../utils/multiTenantFilter');
+        if (!canModifyItem(req, existenteEvento)) {
+            return res.status(403).json({ success: false, message: 'No tienes permiso para editar este evento' });
+        }
+
         const camposActualizar = { ...req.body };
 
         if (req.file) {

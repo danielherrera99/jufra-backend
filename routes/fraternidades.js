@@ -74,11 +74,12 @@ router.put('/:id', proteger, async (req, res) => {
         const userRole = (actor?.rol || '').toLowerCase();
         const userCargo = (actor?.cargo || '').toLowerCase();
         const userFraternidad = actor?.fraternidad_id || actor?.fraternidadId;
-        const isGlobalAdmin = ['admin', 'superadmin', 'consejo', 'admin_nacional'].includes(userRole) ||
+        const isNationalAdmin = ['superadmin', 'admin_nacional'].includes(userRole);
+        const isLocalAdminOrConsejo = ['admin', 'consejo'].includes(userRole) ||
             ['coordinador', 'vice-coordinador', 'secretario', 'tesorero', 'formador'].includes(userCargo);
-        const isLocalCoord = userFraternidad && String(userFraternidad) === String(req.params.id);
+        const isOwnFraternidad = Boolean(userFraternidad && String(userFraternidad) === String(req.params.id));
 
-        if (!isGlobalAdmin && !isLocalCoord) {
+        if (!isNationalAdmin && !(isLocalAdminOrConsejo && isOwnFraternidad)) {
             return res.status(403).json({ success: false, message: 'No tienes permisos para modificar los datos de esta fraternidad.' });
         }
 
@@ -93,10 +94,10 @@ router.put('/:id', proteger, async (req, res) => {
             return res.status(404).json({ success: false, message: 'Fraternidad no encontrada' });
         }
 
-        // Solo admin nacional / global puede cambiar nombre, departamento o zona
-        if (nombre && isGlobalAdmin) fraternidad.nombre = nombre;
-        if (departamento && isGlobalAdmin) fraternidad.departamento = departamento;
-        if (zona && isGlobalAdmin) fraternidad.zona = zona;
+        // Solo Admin Nacional / SuperAdmin puede cambiar nombre, departamento o zona
+        if (nombre && isNationalAdmin) fraternidad.nombre = nombre;
+        if (departamento && isNationalAdmin) fraternidad.departamento = departamento;
+        if (zona && isNationalAdmin) fraternidad.zona = zona;
 
         // Coordinador local o admin pueden actualizar información y portal web
         if (parroquia !== undefined) fraternidad.parroquia = parroquia;

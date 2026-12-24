@@ -6,7 +6,9 @@ const { proteger, autorizarRoles } = require('../middleware/auth');
 const {
     buildMultiTenantFilter,
     resolveTargetFraternidadId,
-    parseEsNacional
+    parseEsNacional,
+    canAccessItem,
+    canModifyItem
 } = require('../utils/multiTenantFilter');
 const { enviarNotificacionGrupal } = require('../utils/expoPush');
 
@@ -260,6 +262,12 @@ router.get('/:id', proteger, async (req, res) => {
                 message: 'Anuncio no encontrado'
             });
         }
+        if (!canAccessItem(req, anuncio, { allowNational: true })) {
+            return res.status(403).json({
+                success: false,
+                message: 'No tienes permiso para ver este anuncio'
+            });
+        }
 
         // Incrementar vistas
         await anuncio.incrementarVistas();
@@ -283,6 +291,20 @@ router.get('/:id', proteger, async (req, res) => {
 // @access  Private (Admin/Consejo)
 router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), upload.single('imagen'), async (req, res) => {
     try {
+        const existenteAnuncio = await Anuncio.findById(req.params.id);
+        if (!existenteAnuncio) {
+            return res.status(404).json({
+                success: false,
+                message: 'Anuncio no encontrado'
+            });
+        }
+        if (!canModifyItem(req, existenteAnuncio)) {
+            return res.status(403).json({
+                success: false,
+                message: 'No tienes permiso para editar este anuncio'
+            });
+        }
+
         const camposActualizar = { ...req.body };
 
         if (camposActualizar.destacado !== undefined) {
@@ -350,6 +372,20 @@ router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), upload.single('
 // @access  Private (Admin)
 router.delete('/:id', proteger, autorizarRoles('admin'), async (req, res) => {
     try {
+        const existenteAnuncio = await Anuncio.findById(req.params.id);
+        if (!existenteAnuncio) {
+            return res.status(404).json({
+                success: false,
+                message: 'Anuncio no encontrado'
+            });
+        }
+        if (!canModifyItem(req, existenteAnuncio)) {
+            return res.status(403).json({
+                success: false,
+                message: 'No tienes permiso para eliminar este anuncio'
+            });
+        }
+
         const anuncio = await Anuncio.findByIdAndUpdate(
             req.params.id,
             { activo: false },

@@ -1,6 +1,14 @@
 const jwt = require('jsonwebtoken');
 const Usuario = require('../models/Usuario');
 
+function getJwtSecret() {
+    const secret = process.env.JWT_SECRET;
+    if (!secret || String(secret).trim().length < 16) {
+        throw new Error('JWT_SECRET no está configurado de forma segura en el servidor.');
+    }
+    return secret;
+}
+
 // Proteger rutas - verificar token
 exports.proteger = async (req, res, next) => {
     let token;
@@ -20,7 +28,7 @@ exports.proteger = async (req, res, next) => {
 
     try {
         // Verificar token
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        const decoded = jwt.verify(token, getJwtSecret());
 
         // Obtener usuario del token
         req.usuario = await Usuario.findById(decoded.id);
@@ -29,6 +37,14 @@ exports.proteger = async (req, res, next) => {
             return res.status(401).json({
                 success: false,
                 message: 'Usuario no encontrado'
+            });
+        }
+
+        // Invalidar inmediatamente sesiones de cuentas desactivadas o revocadas
+        if (!req.usuario.activo) {
+            return res.status(401).json({
+                success: false,
+                message: 'Tu cuenta ha sido desactivada o está pendiente de aprobación.'
             });
         }
 
@@ -70,8 +86,8 @@ exports.autorizarRoles = (...roles) => {
 
 // Generar token JWT
 exports.generarToken = (id) => {
-    const secret = process.env.JWT_SECRET || 'jufra_secret_key_2024_franciscanos_tau';
-    const expire = process.env.JWT_EXPIRE || '30d';
+    const secret = getJwtSecret();
+    const expire = process.env.JWT_EXPIRE || '7d';
     return jwt.sign({ id }, secret, {
         expiresIn: expire
     });

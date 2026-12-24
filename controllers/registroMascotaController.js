@@ -3,17 +3,14 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-// Función para generar ID único
+// Función para generar ID único criptográficamente aleatorio (evita enumeración de 3 dígitos)
 const generarIdSolicitudUnico = async () => {
     let id;
     let existe = true;
     let intentos = 0;
     while (existe) {
-        // Genera de 100 a 999 (o de 1000 a 9999 si ya hubo muchos intentos)
-        const min = intentos > 50 ? 1000 : 100;
-        const max = intentos > 50 ? 9000 : 900;
-        const num = Math.floor(min + Math.random() * max);
-        id = 'J-' + num;
+        const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+        id = `J-${suffix}`;
         
         // Verificar en BD
         const count = await RegistroMascota.countDocuments({ id_solicitud: id });
@@ -21,7 +18,7 @@ const generarIdSolicitudUnico = async () => {
             existe = false;
         }
         intentos++;
-        if (intentos > 100) break; // Por seguridad extrema
+        if (intentos > 30) break;
     }
     return id;
 };

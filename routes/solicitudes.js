@@ -5,14 +5,22 @@ const Solicitud = require('../models/Solicitud');
 const Fraternidad = require('../models/Fraternidad');
 const Usuario = require('../models/Usuario');
 const { proteger, autorizarRoles } = require('../middleware/auth');
+const { createRateLimiter } = require('../middleware/security');
 const { enviarNotificacionGrupal } = require('../utils/expoPush');
+
+const publicSolicitudLimiter = createRateLimiter({
+    windowMs: 60 * 60 * 1000,
+    max: 10,
+    keyPrefix: 'public-solicitudes',
+    message: 'Has enviado demasiadas solicitudes recientemente. Por favor intenta más tarde o escribe por WhatsApp.'
+});
 const { buildMultiTenantFilter, canModifyItem, isSuperAdmin, isAllFilter, getUserFraternidadId } = require('../utils/multiTenantFilter');
 const { registrarAuditoria } = require('../utils/auditoria');
 
 // @route   POST /api/solicitudes
 // @desc    Crear una nueva solicitud (Público, desde la web)
 // @access  Public
-router.post('/', async (req, res) => {
+router.post('/', publicSolicitudLimiter, async (req, res) => {
     try {
         const { nombre, edad, telefono, mensaje } = req.body;
         

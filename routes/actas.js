@@ -7,6 +7,7 @@ const {
     buildMultiTenantFilter,
     resolveTargetFraternidadId,
     parseEsNacional,
+    canAccessItem,
     canModifyItem
 } = require('../utils/multiTenantFilter');
 const { uploadPdfToDrive } = require('../utils/drive');
@@ -124,6 +125,20 @@ router.get('/', proteger, async (req, res) => {
 // @access  Private
 router.get('/:id', proteger, async (req, res) => {
     try {
+        const actaPre = await Acta.findById(req.params.id);
+        if (!actaPre) {
+            return res.status(404).json({
+                success: false,
+                message: 'Acta no encontrada'
+            });
+        }
+        if (!canAccessItem(req, actaPre, { allowNational: true })) {
+            return res.status(403).json({
+                success: false,
+                message: 'No tienes permiso para ver esta acta'
+            });
+        }
+
         if (req.query.increment === 'true') {
             await db('actas').where('id', req.params.id).increment('lecturas', 1);
         }
@@ -131,13 +146,6 @@ router.get('/:id', proteger, async (req, res) => {
             .populate('asistentes', 'nombre apellido foto')
             .populate('acuerdos.responsable', 'nombre apellido')
             .populate('creadoPor', 'nombre apellido cargo');
-
-        if (!acta) {
-            return res.status(404).json({
-                success: false,
-                message: 'Acta no encontrada'
-            });
-        }
 
         res.status(200).json({
             success: true,

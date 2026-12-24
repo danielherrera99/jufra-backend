@@ -110,14 +110,19 @@ router.post('/', proteger, autorizarRoles('admin', 'consejo'), upload.single('ar
 // @access  Private
 router.get('/:id', proteger, async (req, res) => {
     try {
+        const { canAccessItem } = require('../utils/multiTenantFilter');
+        const docPre = await Documento.findById(req.params.id);
+        if (!docPre) {
+            return res.status(404).json({ success: false, message: 'Documento no encontrado' });
+        }
+        if (!canAccessItem(req, docPre, { allowNational: true })) {
+            return res.status(403).json({ success: false, message: 'No tienes permiso para ver este documento' });
+        }
+
         if (req.query.increment === 'true') {
             await db('documentos').where('id', req.params.id).increment('lecturas', 1);
         }
         const documento = await Documento.findById(req.params.id).populate('creadoPor', 'nombre apellido cargo');
-
-        if (!documento) {
-            return res.status(404).json({ success: false, message: 'Documento no encontrado' });
-        }
 
         res.status(200).json({
             success: true,

@@ -193,7 +193,7 @@ router.put('/publicaciones/:post_id', async (req, res) => {
 router.get('/cron', async (req, res) => {
     try {
         const cronSecret = process.env.CRON_SECRET;
-        if (cronSecret && req.headers.authorization !== `Bearer ${cronSecret}`) {
+        if (!cronSecret || req.headers.authorization !== `Bearer ${cronSecret}`) {
             return res.status(401).json({ success: false, message: 'No autorizado para ejecutar cron' });
         }
 

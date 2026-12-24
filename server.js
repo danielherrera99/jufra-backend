@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const dotenv = require('dotenv');
+const { corsOptions, securityHeaders, createRateLimiter } = require('./middleware/security');
 
 // Cargar variables de entorno
 dotenv.config();
@@ -8,11 +9,14 @@ dotenv.config();
 // Inicializar Express
 const app = express();
 
-// Middleware
+// Middleware de seguridad y límites
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use(cors());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(securityHeaders);
+app.use(cors(corsOptions));
+app.use('/api', createRateLimiter({ windowMs: 15 * 60 * 1000, max: 600, keyPrefix: 'api-global' }));
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 app.use('/uploads', express.static('uploads'));
 
 // Conectar a Supabase PostgreSQL y verificar usuario por defecto
@@ -31,47 +35,29 @@ if (!process.env.VERCEL) {
         .then(async () => {
             console.log('✅ Base de datos PostgreSQL conectada exitosamente');
 
-            // Crear o actualizar usuario por defecto
-            try {
-                const usuarioJufra = await db('usuarios').where('username', 'Jufra').first();
-                const salt = await bcrypt.genSalt(10);
-                const hashedPassword = await bcrypt.hash('201599', salt);
-
-                if (!usuarioJufra) {
-                    // Crear si no existe
-                    await db('usuarios').insert({
-                        nombre: 'Administrador',
-                        apellido: 'JUFRA',
-                        username: 'Jufra',
-                        password: hashedPassword,
-                        rol: 'admin',
-                        cargo: 'coordinador',
-                        email: 'admin@jufra.com',
-                        activo: true
-                    });
-                    console.log('👤 Usuario por defecto "Jufra" creado exitosamente');
-                } else {
-                    // Actualizar contraseña si ya existe (para asegurar acceso)
-                    await db('usuarios').where('id', usuarioJufra.id).update({
-                        password: hashedPassword,
-                        rol: 'admin', // Asegurar rol admin
-                        activo: true, // Asegurar que esté activo
-                        email: usuarioJufra.email || 'admin@jufra.com',
-                        updated_at: new Date()
-                    });
-                    console.log('🔄 Usuario por defecto "Jufra" actualizado/verificado');
+            // Seed administrativo solo si se habilita explícitamente por variables de entorno locales
+            if (process.env.ENABLE_DEFAULT_SEED === 'true' && process.env.DEFAULT_ADMIN_PASS) {
+                try {
+                    const usuarioJufra = await db('usuarios').where('username', 'Jufra').first();
+                    if (!usuarioJufra) {
+                        const salt = await bcrypt.genSalt(10);
+                        const hashedPassword = await bcrypt.hash(process.env.DEFAULT_ADMIN_PASS, salt);
+                        await db('usuarios').insert({
+                            nombre: 'Administrador',
+                            apellido: 'JUFRA',
+                            username: 'Jufra',
+                            password: hashedPassword,
+                            rol: 'admin',
+                            cargo: 'coordinador',
+                            email: process.env.EMAIL_USER || 'jufrapomalca@gmail.com',
+                            activo: true,
+                            estado_acceso: 'activo'
+                        });
+                        console.log('👤 Usuario inicial creado mediante seed controlado.');
+                    }
+                } catch (error) {
+                    console.error('❌ Error al gestionar seed inicial:', error);
                 }
-
-                // Verificar y agregar columna etapa_formacion si no existe
-                const hasEtapa = await db.schema.hasColumn('usuarios', 'etapa_formacion');
-                if (!hasEtapa) {
-                    await db.schema.alterTable('usuarios', table => {
-                        table.string('etapa_formacion', 50).defaultTo('aspirante');
-                    });
-                    console.log('✅ Columna etapa_formacion agregada a usuarios');
-                }
-            } catch (error) {
-                console.error('❌ Error al gestionar usuario por defecto:', error);
             }
         })
         .catch((err) => {
@@ -81,6 +67,7 @@ if (!process.env.VERCEL) {
 
 // Rutas
 app.use('/api/auth', require('./routes/auth'));
+app.use('/api/ia', require('./routes/ia'));
 app.use('/api/accesos', require('./routes/accesos'));
 app.use('/api/hermanos', require('./routes/hermanos'));
 app.use('/api/historial-hermanos', require('./routes/historialHermanos'));
@@ -123,10 +110,17 @@ app.get('/', (req, res) => {
 // Manejo de errores global
 app.use((err, req, res, next) => {
     console.error('Error no controlado en servidor:', err.stack || err);
+    if (err.message && err.message.includes('CORS')) {
+        return res.status(403).json({
+            success: false,
+            message: 'Origen no permitido.'
+        });
+    }
+    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
     res.status(500).json({
         success: false,
         message: 'Error interno del servidor',
-        error: err.message || String(err)
+        ...(isProd ? {} : { error: err.message || String(err) })
     });
 });
 

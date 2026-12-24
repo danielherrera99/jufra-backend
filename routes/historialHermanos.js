@@ -3,7 +3,15 @@ const router = express.Router();
 const db = require('../db');
 const HistorialHermano = require('../models/HistorialHermano');
 const { proteger, autorizarRoles } = require('../middleware/auth');
+const { createRateLimiter } = require('../middleware/security');
 const { registrarAuditoria } = require('../utils/auditoria');
+
+const dniLookupLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 12,
+    keyPrefix: 'padron-dni-lookup',
+    message: 'Demasiadas consultas de DNI seguidas. Espera unos minutos e intenta de nuevo.'
+});
 const {
     isSuperAdmin,
     getUserFraternidadId,
@@ -264,7 +272,7 @@ router.get('/resumen', proteger, async (req, res) => {
 // @route   GET /api/historial-hermanos/buscar-dni/:dni
 // @desc    Buscar ficha en padrón maestro por DNI para autocompletado de registro
 // @access  Public
-router.get('/buscar-dni/:dni', async (req, res) => {
+router.get('/buscar-dni/:dni', dniLookupLimiter, async (req, res) => {
     try {
         const dni = cleanDni(req.params.dni);
         if (!dni || dni.length < 6) {

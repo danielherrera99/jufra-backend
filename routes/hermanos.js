@@ -4,6 +4,28 @@ const QRCode = require('qrcode');
 const Usuario = require('../models/Usuario');
 const Fraternidad = require('../models/Fraternidad');
 const { proteger, autorizarRoles } = require('../middleware/auth');
+const {
+    isSuperAdmin: checkSuperAdmin,
+    isAllFilter,
+    getUserFraternidadId
+} = require('../utils/multiTenantFilter');
+
+const ROLES_NACIONALES = ['superadmin', 'admin_nacional'];
+
+function canTouchTargetHermano(req, target) {
+    if (!target) return false;
+    if (checkSuperAdmin(req.usuario)) return true;
+
+    const targetRole = String(target.rol || '').toLowerCase();
+    if (ROLES_NACIONALES.includes(targetRole)) return false;
+
+    const userFrat = getUserFraternidadId(req.usuario);
+    const targetFrat = target.fraternidadId || target.fraternidad_id;
+    if (userFrat && targetFrat && String(userFrat) !== String(targetFrat)) {
+        return false;
+    }
+    return true;
+}
 
 // @route   GET /api/hermanos
 // @desc    Obtener todos los hermanos
@@ -76,6 +98,17 @@ router.get('/:id', proteger, async (req, res) => {
                 success: false,
                 message: 'Hermano no encontrado'
             });
+        }
+
+        if (!checkSuperAdmin(req.usuario)) {
+            const userFrat = getUserFraternidadId(req.usuario);
+            const targetFrat = hermano.fraternidadId || hermano.fraternidad_id;
+            if (userFrat && targetFrat && String(userFrat) !== String(targetFrat)) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'No tienes permiso para ver hermanos de otra fraternidad'
+                });
+            }
         }
 
         res.status(200).json({
@@ -208,6 +241,38 @@ router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res
             });
         }
 
+        if (!canTouchTargetHermano(req, hermano)) {
+            return res.status(403).json({
+                success: false,
+                message: 'No tienes permiso para modificar cuentas de otra fraternidad o nivel nacional.'
+            });
+        }
+
+        const callerRole = String(req.usuario.rol || '').toLowerCase();
+        const isCallerAdmin = esSuperAdmin || callerRole === 'admin';
+        if (!isCallerAdmin && String(hermano.rol || '').toLowerCase() === 'admin') {
+            return res.status(403).json({
+                success: false,
+                message: 'Solo un Administrador puede modificar cuentas de Administrador.'
+            });
+        }
+
+        if (req.body.rol !== undefined) {
+            const requestedRol = String(req.body.rol || '').toLowerCase().trim();
+            if (!esSuperAdmin && ROLES_NACIONALES.includes(requestedRol)) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'No puedes asignar roles nacionales.'
+                });
+            }
+            if (!isCallerAdmin && requestedRol === 'admin' && String(hermano.rol || '').toLowerCase() !== 'admin') {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Solo un Administrador puede otorgar el rol de Administrador.'
+                });
+            }
+        }
+
         camposPermitidos.forEach(campo => {
             const valor = req.body[campo];
             if (valor !== undefined) {
@@ -294,10 +359,17 @@ router.put('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, res
 router.get('/aniversarios/proximos', proteger, async (req, res) => {
     try {
         const hoy = new Date();
-        const mesActual = hoy.getMonth();
-        const diaActual = hoy.getDate();
 
-        const hermanos = await Usuario.find({ activo: true }).select('-password');
+        const queryAniv = { activo: true };
+        if (checkSuperAdmin(req.usuario)) {
+            const qFrat = req.query?.fraternidadId;
+            if (!isAllFilter(qFrat)) queryAniv.fraternidadId = qFrat;
+        } else {
+            const userFrat = getUserFraternidadId(req.usuario);
+            if (userFrat) queryAniv.fraternidadId = userFrat;
+        }
+
+        const hermanos = await Usuario.find(queryAniv).select('-password');
 
         const aniversarios = hermanos.map(hermano => {
             const aniversariosHermano = [];
@@ -381,6 +453,21 @@ router.delete('/:id', proteger, autorizarRoles('admin', 'consejo'), async (req, 
             return res.status(400).json({
                 success: false,
                 message: 'No puedes revocar ni eliminar tu propia cuenta mientras estás conectado.'
+            });
+        }
+
+        if (!canTouchTargetHermano(req, hermano)) {
+            return res.status(403).json({
+                success: false,
+                message: 'No tienes permiso para eliminar cuentas de otra fraternidad o nivel nacional.'
+            });
+        }
+
+        const callerRole = String(req.usuario.rol || '').toLowerCase();
+        if (!checkSuperAdmin(req.usuario) && callerRole !== 'admin' && String(hermano.rol || '').toLowerCase() === 'admin') {
+            return res.status(403).json({
+                success: false,
+                message: 'Solo un Administrador puede revocar cuentas de Administrador.'
             });
         }
 
@@ -528,7 +615,7 @@ router.post('/comunicacion/masivo', proteger, autorizarRoles('admin', 'consejo')
         }
 
         const emailUser = process.env.EMAIL_USER || 'jufrapomalca@gmail.com';
-        const emailPass = process.env.EMAIL_PASS || 'gglvrdhmydjlnocq';
+        const emailPass = process.env.EMAIL_PASS;
         const portalUrl = (process.env.FRONTEND_URL || 'https://jufrapomalca.vercel.app').replace(/\/+$/, '');
         const logoUrl = `${portalUrl}/logo_jufra.png`;
         const whatsappUrl = `https://wa.me/51981574685?text=${encodeURIComponent(`¡Paz y bien! Respondo al comunicado "${String(asunto).trim()}" de ${esNacional ? 'JUFRA Perú' : fratNombre}.`)}`;

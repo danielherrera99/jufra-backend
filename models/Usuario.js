@@ -11,6 +11,7 @@ const mappings = {
     expoPushToken: 'expo_push_token',
     resetPasswordCode: 'reset_password_code',
     resetPasswordExpire: 'reset_password_expire',
+    resetPasswordAttempts: 'reset_password_attempts',
     fraternidadId: 'fraternidad_id',
     etapaFormacion: 'etapa_formacion',
     personaId: 'persona_id',

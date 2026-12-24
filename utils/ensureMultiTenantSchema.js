@@ -142,6 +142,7 @@ async function ensureMultiTenantSchema() {
                 await db.raw('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS persona_id UUID UNIQUE REFERENCES historial_hermanos(id) ON DELETE SET NULL');
                 await db.raw('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS dni VARCHAR(20)');
                 await db.raw("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS estado_acceso VARCHAR(30) DEFAULT 'pendiente'");
+                await db.raw('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS reset_password_attempts INTEGER NOT NULL DEFAULT 0');
                 await db.raw('CREATE INDEX IF NOT EXISTS idx_usuarios_persona_id ON usuarios (persona_id)');
                 await db.raw("UPDATE usuarios SET estado_acceso = 'activo' WHERE activo = true AND (estado_acceso IS NULL OR estado_acceso = 'pendiente')");
             } catch (uColErr) {

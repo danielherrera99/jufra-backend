@@ -4,7 +4,36 @@ const { body, validationResult } = require('express-validator');
 const Usuario = require('../models/Usuario');
 const Fraternidad = require('../models/Fraternidad');
 const { generarToken } = require('../middleware/auth');
+const { createRateLimiter } = require('../middleware/security');
 const QRCode = require('qrcode');
+
+const loginLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    keyPrefix: 'auth-login',
+    message: 'Demasiados intentos de inicio de sesión. Espera 15 minutos e intenta nuevamente.'
+});
+
+const registerLimiter = createRateLimiter({
+    windowMs: 60 * 60 * 1000,
+    max: 10,
+    keyPrefix: 'auth-registro',
+    message: 'Se alcanzó el límite temporal de registros desde esta red. Intenta más tarde.'
+});
+
+const recoverRequestLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 6,
+    keyPrefix: 'auth-recover',
+    message: 'Has solicitado demasiados códigos de recuperación. Espera 15 minutos.'
+});
+
+const otpVerifyLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 12,
+    keyPrefix: 'auth-otp-verify',
+    message: 'Demasiados intentos de verificación de código. Espera unos minutos.'
+});
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -83,7 +112,7 @@ router.post('/foto', require('../middleware/auth').proteger, upload.single('foto
 // @route   POST /api/auth/registro
 // @desc    Registrar nuevo usuario (con autocompletado y vínculo a historial_hermanos por DNI)
 // @access  Public
-router.post('/registro', [
+router.post('/registro', registerLimiter, [
     body('username').notEmpty().withMessage('El usuario es requerido'),
     body('password').isLength({ min: 6 }).withMessage('La contraseña debe tener al menos 6 caracteres')
 ], async (req, res) => {
@@ -301,7 +330,7 @@ router.post('/registro', [
 // @route   POST /api/auth/login
 // @desc    Iniciar sesión
 // @access  Public
-router.post('/login', [
+router.post('/login', loginLimiter, [
     body('username').notEmpty().withMessage('El usuario es requerido'),
     body('password').notEmpty().withMessage('La contraseña es requerida')
 ], async (req, res) => {
@@ -624,7 +653,7 @@ router.put('/perfil', require('../middleware/auth').proteger, async (req, res) =
     try {
         const camposPermitidos = [
             'nombre', 'apellido', 'telefono', 'fechaNacimiento',
-            'fechaIngreso', 'fechaPromesa', 'foto', 'password',
+            'foto', 'password',
             'contactoEmergencia', 'nombreContactoEmergencia', 'expoPushToken', 'email'
         ];
 
@@ -699,7 +728,7 @@ router.put('/perfil', require('../middleware/auth').proteger, async (req, res) =
 // @route   POST /api/auth/recuperar-password
 // @desc    Enviar código de recuperación al correo
 // @access  Public
-router.post('/recuperar-password', async (req, res) => {
+router.post('/recuperar-password', recoverRequestLimiter, async (req, res) => {
     try {
         let { usernameOrEmail } = req.body;
         if (!usernameOrEmail) {
@@ -723,12 +752,12 @@ router.post('/recuperar-password', async (req, res) => {
             }
         }
 
-        if (!usuario) {
-            return res.status(404).json({ success: false, message: 'No existe una cuenta con esa información.' });
-        }
-
-        if (!usuario.email) {
-            return res.status(400).json({ success: false, message: 'Esta cuenta no tiene un correo registrado. Contacta al administrador.' });
+        // No confirmar públicamente si la cuenta existe o tiene correo registrado
+        if (!usuario || !usuario.email) {
+            return res.status(200).json({
+                success: true,
+                message: 'Si la cuenta existe y tiene un correo registrado, enviaremos el código de seguridad en unos momentos.'
+            });
         }
 
         // Generar código de 6 dígitos
@@ -740,6 +769,7 @@ router.post('/recuperar-password', async (req, res) => {
         const salt = await bcrypt.genSalt(10);
         usuario.resetPasswordCode = await bcrypt.hash(resetCode.toString(), salt);
         usuario.resetPasswordExpire = new Date(Date.now() + 15 * 60 * 1000); // 15 minutos
+        usuario.resetPasswordAttempts = 0;
 
         await usuario.save({ validateBeforeSave: false });
 
@@ -888,9 +918,9 @@ router.post('/recuperar-password', async (req, res) => {
 </html>
         `;
 
-        // 1. Intentar PRIMERO con Gmail Nodemailer (Puerto 465 SSL Directo - Máxima confiabilidad)
-        const emailPass = process.env.EMAIL_PASS || 'gglvrdhmydjlnocq';
-        const emailUser = process.env.EMAIL_USER || 'jufrapomalca@gmail.com';
+        // 1. Intentar PRIMERO con Gmail Nodemailer (Puerto 465 SSL Directo)
+        const emailPass = process.env.EMAIL_PASS;
+        const emailUser = process.env.EMAIL_USER;
         const emailSubject = `Código de recuperación: ${resetCode} - JUFRA Pomalca`;
 
         if (emailPass && emailUser) {
@@ -935,7 +965,7 @@ router.post('/recuperar-password', async (req, res) => {
                     body: JSON.stringify({
                         sender: {
                             name: 'JUFRA Pomalca',
-                            email: emailUser
+                            email: emailUser || 'jufrapomalca@gmail.com'
                         },
                         to: [{ email: usuario.email, name: usuario.nombre }],
                         subject: emailSubject,
@@ -969,9 +999,9 @@ router.post('/recuperar-password', async (req, res) => {
 });
 
 // @route   POST /api/auth/verificar-codigo
-// @desc    Verificar que el código ingresado es correcto
+// @desc    Verificar que el código ingresado es correcto (máx 5 intentos)
 // @access  Public
-router.post('/verificar-codigo', async (req, res) => {
+router.post('/verificar-codigo', otpVerifyLimiter, async (req, res) => {
     try {
         let { usernameOrEmail, codigo } = req.body;
         if (!usernameOrEmail || !codigo) {
@@ -1006,24 +1036,45 @@ router.post('/verificar-codigo', async (req, res) => {
             return res.status(400).json({ success: false, message: 'Código inválido o ha expirado.' });
         }
 
+        const db = require('../db');
+        const currentAttempts = Number(usuario.resetPasswordAttempts ?? usuario.reset_password_attempts ?? 0);
+        if (currentAttempts >= 5) {
+            await db('usuarios').where('id', usuario.id || usuario._id).update({
+                reset_password_code: null,
+                reset_password_expire: null,
+                reset_password_attempts: 0
+            });
+            return res.status(429).json({ success: false, message: 'Demasiados intentos fallidos. Solicita un nuevo código.' });
+        }
+
         const bcrypt = require('bcryptjs');
         const isMatch = await bcrypt.compare(codigo.toString().trim(), usuario.resetPasswordCode);
 
         if (!isMatch) {
-            return res.status(400).json({ success: false, message: 'Código incorrecto.' });
+            const nextAttempts = currentAttempts + 1;
+            const updateFields = nextAttempts >= 5
+                ? { reset_password_code: null, reset_password_expire: null, reset_password_attempts: 0 }
+                : { reset_password_attempts: nextAttempts };
+            await db('usuarios').where('id', usuario.id || usuario._id).update(updateFields);
+            return res.status(nextAttempts >= 5 ? 429 : 400).json({
+                success: false,
+                message: nextAttempts >= 5
+                    ? 'Código bloqueado por exceso de intentos. Solicita uno nuevo.'
+                    : 'Código incorrecto.'
+            });
         }
 
         res.status(200).json({ success: true, message: 'Código verificado correctamente.' });
     } catch (error) {
         console.error('Error en verificar-codigo:', error);
-        res.status(500).json({ success: false, message: 'Error en el servidor al verificar código', error: error.message });
+        res.status(500).json({ success: false, message: 'Error en el servidor al verificar código' });
     }
 });
 
 // @route   PUT /api/auth/reset-password
-// @desc    Restablecer contraseña usando el código verificado
+// @desc    Restablecer contraseña usando el código verificado (máx 5 intentos)
 // @access  Public
-router.put('/reset-password', async (req, res) => {
+router.put('/reset-password', otpVerifyLimiter, async (req, res) => {
     try {
         let { usernameOrEmail, codigo, newPassword } = req.body;
         if (!usernameOrEmail || !codigo || !newPassword) {
@@ -1062,25 +1113,48 @@ router.put('/reset-password', async (req, res) => {
             return res.status(400).json({ success: false, message: 'Código inválido o expirado.' });
         }
 
+        const db = require('../db');
+        const currentAttempts = Number(usuario.resetPasswordAttempts ?? usuario.reset_password_attempts ?? 0);
+        if (currentAttempts >= 5) {
+            await db('usuarios').where('id', usuario.id || usuario._id).update({
+                reset_password_code: null,
+                reset_password_expire: null,
+                reset_password_attempts: 0
+            });
+            return res.status(429).json({ success: false, message: 'Demasiados intentos fallidos. Solicita un nuevo código.' });
+        }
+
         const bcrypt = require('bcryptjs');
         const isMatch = await bcrypt.compare(codigo.toString().trim(), usuario.resetPasswordCode);
 
         if (!isMatch) {
-            return res.status(400).json({ success: false, message: 'Código incorrecto.' });
+            const nextAttempts = currentAttempts + 1;
+            const updateFields = nextAttempts >= 5
+                ? { reset_password_code: null, reset_password_expire: null, reset_password_attempts: 0 }
+                : { reset_password_attempts: nextAttempts };
+            await db('usuarios').where('id', usuario.id || usuario._id).update(updateFields);
+            return res.status(nextAttempts >= 5 ? 429 : 400).json({
+                success: false,
+                message: nextAttempts >= 5
+                    ? 'Código bloqueado por exceso de intentos. Solicita uno nuevo.'
+                    : 'Código incorrecto.'
+            });
         }
 
-        // Actualizar la contraseña
+        // Actualizar la contraseña e invalidar código OTP usado
         usuario.password = newPassword;
         usuario.resetPasswordCode = null;
         usuario.resetPasswordExpire = null;
+        usuario.resetPasswordAttempts = 0;
         usuario.reset_password_code = null;
         usuario.reset_password_expire = null;
+        usuario.reset_password_attempts = 0;
         await usuario.save();
 
         res.status(200).json({ success: true, message: 'Contraseña restablecida exitosamente. Ya puedes iniciar sesión.' });
     } catch (error) {
         console.error('Error en reset-password:', error);
-        res.status(500).json({ success: false, message: 'Error en el servidor al restablecer contraseña', error: error.message });
+        res.status(500).json({ success: false, message: 'Error en el servidor al restablecer contraseña' });
     }
 });
 
