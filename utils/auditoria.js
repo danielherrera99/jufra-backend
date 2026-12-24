@@ -13,7 +13,10 @@ const AREA_ALIASES = {
 
 function normalizeArea(area) {
     const key = String(area || 'accesos').toLowerCase().trim();
-    return AREA_ALIASES[key] || key || 'accesos';
+    if (Object.prototype.hasOwnProperty.call(AREA_ALIASES, key)) {
+        return AREA_ALIASES[key];
+    }
+    return key || 'accesos';
 }
 
 /**
