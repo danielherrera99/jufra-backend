@@ -17,23 +17,27 @@ const adminAssistantLimiter = createRateLimiter({
     message: 'Límite temporal de consultas al Asistente IA alcanzado. Intenta en unos minutos.'
 });
 
-async function callGeminiRest(promptText, models = ['gemini-2.5-flash', 'gemini-2.0-flash']) {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey || !String(apiKey).trim()) {
+async function callGeminiRest(promptText, models = ['gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-2.0-flash']) {
+    const apiKey = process.env.GEMINI_API_KEY ? String(process.env.GEMINI_API_KEY).trim() : '';
+    if (!apiKey) {
         const err = new Error('GEMINI_API_KEY no está configurada en el servidor.');
         err.code = 'IA_NOT_CONFIGURED';
         throw err;
     }
 
+    const refererUrl = `${(process.env.FRONTEND_URL || 'https://jufrapomalca.vercel.app').replace(/\/+$/, '')}/`;
     let lastError = null;
     for (const modelName of models) {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 25000);
         try {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
             const response = await fetch(url, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Referer': refererUrl
+                },
                 body: JSON.stringify({
                     contents: [{ role: 'user', parts: [{ text: promptText }] }]
                 }),
@@ -43,7 +47,10 @@ async function callGeminiRest(promptText, models = ['gemini-2.5-flash', 'gemini-
 
             if (!response.ok) {
                 const body = await response.json().catch(() => ({}));
-                lastError = new Error(body?.error?.message || `HTTP ${response.status}`);
+                const err = new Error(body?.error?.message || `HTTP ${response.status}`);
+                err.httpStatus = response.status;
+                lastError = err;
+                console.warn(`Gemini modelo ${modelName} falló (${response.status}):`, err.message);
                 continue;
             }
 
@@ -89,7 +96,7 @@ router.post('/chat', publicChatLimiter, async (req, res) => {
         ].join('\n');
 
         const prompt = `${systemInstruction}\n\nUsuario: ${message}`;
-        const reply = await callGeminiRest(prompt, ['gemini-2.5-flash', 'gemini-2.0-flash']);
+        const reply = await callGeminiRest(prompt, ['gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-2.0-flash']);
         res.json({ success: true, reply });
     } catch (error) {
         if (error.code === 'IA_NOT_CONFIGURED') {
@@ -102,6 +109,7 @@ router.post('/chat', publicChatLimiter, async (req, res) => {
         console.error('Error en /api/ia/chat:', error.message);
         res.status(502).json({
             success: false,
+            code: error.httpStatus ? `UPSTREAM_${error.httpStatus}` : 'UPSTREAM_ERROR',
             message: 'No se pudo obtener respuesta en este momento.'
         });
     }
@@ -133,7 +141,7 @@ router.post('/asistente', proteger, autorizarRoles('admin', 'consejo'), adminAss
             ? `${systemInstruction}\n\n${recentHistory}\n\nUsuario: ${message}\n\nAsistente Seráfico:`
             : `${systemInstruction}\n\nUsuario: ${message}\n\nAsistente Seráfico:`;
 
-        const reply = await callGeminiRest(prompt, ['gemini-2.5-flash', 'gemini-2.0-flash']);
+        const reply = await callGeminiRest(prompt, ['gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-2.0-flash']);
         res.json({ success: true, reply });
     } catch (error) {
         if (error.code === 'IA_NOT_CONFIGURED') {
@@ -146,6 +154,7 @@ router.post('/asistente', proteger, autorizarRoles('admin', 'consejo'), adminAss
         console.error('Error en /api/ia/asistente:', error.message);
         res.status(502).json({
             success: false,
+            code: error.httpStatus ? `UPSTREAM_${error.httpStatus}` : 'UPSTREAM_ERROR',
             message: 'No se pudo procesar la solicitud de IA.'
         });
     }

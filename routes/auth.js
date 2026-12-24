@@ -919,8 +919,8 @@ router.post('/recuperar-password', recoverRequestLimiter, async (req, res) => {
         `;
 
         // 1. Intentar PRIMERO con Gmail Nodemailer (Puerto 465 SSL Directo)
-        const emailPass = process.env.EMAIL_PASS;
-        const emailUser = process.env.EMAIL_USER;
+        const emailPass = process.env.EMAIL_PASS ? String(process.env.EMAIL_PASS).replace(/\s+/g, '') : '';
+        const emailUser = String(process.env.EMAIL_USER || 'jufrapomalca@gmail.com').trim();
         const emailSubject = `Código de recuperación: ${resetCode} - JUFRA Pomalca`;
 
         if (emailPass && emailUser) {

@@ -614,8 +614,8 @@ router.post('/comunicacion/masivo', proteger, autorizarRoles('admin', 'consejo')
             } catch (fErr) {}
         }
 
-        const emailUser = process.env.EMAIL_USER || 'jufrapomalca@gmail.com';
-        const emailPass = process.env.EMAIL_PASS;
+        const emailUser = String(process.env.EMAIL_USER || 'jufrapomalca@gmail.com').trim();
+        const emailPass = process.env.EMAIL_PASS ? String(process.env.EMAIL_PASS).replace(/\s+/g, '') : '';
         const portalUrl = (process.env.FRONTEND_URL || 'https://jufrapomalca.vercel.app').replace(/\/+$/, '');
         const logoUrl = `${portalUrl}/logo_jufra.png`;
         const whatsappUrl = `https://wa.me/51981574685?text=${encodeURIComponent(`¡Paz y bien! Respondo al comunicado "${String(asunto).trim()}" de ${esNacional ? 'JUFRA Perú' : fratNombre}.`)}`;
