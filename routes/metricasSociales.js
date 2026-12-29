@@ -165,7 +165,7 @@ router.get('/top', async (req, res) => {
 });
 
 // Actualizar estado 'activo' y/o 'mostrar_en_todos' de una publicación raspada
-router.put('/publicaciones/:post_id', async (req, res) => {
+router.put('/publicaciones/:post_id', proteger, autorizarRoles('admin', 'consejo'), async (req, res) => {
     try {
         const { post_id } = req.params;
         const db = require('../db');
