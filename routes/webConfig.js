@@ -42,6 +42,64 @@ function parseBooleanInput(val, fallback = true) {
     return val === 'true' || val === '1' || val === 1;
 }
 
+const GITHUB_RELEASES_LATEST_URL = 'https://github.com/danielherrera99/jufra-mobile/releases/latest';
+const GITHUB_APK_DIRECT_URL = 'https://github.com/danielherrera99/jufra-mobile/releases/latest/download/Jufra-Pomalca.apk';
+const RELEASE_CACHE_TTL_MS = 5 * 60 * 1000;
+
+let cachedGithubRelease = { version: null, checkedAt: 0 };
+
+function parseSemver(raw) {
+    const cleaned = String(raw || '').trim().replace(/^[vV]/, '').split(/[-+]/)[0];
+    if (!/^\d+(\.\d+){0,2}$/.test(cleaned)) return null;
+    const parts = cleaned.split('.').map((n) => Number.parseInt(n, 10));
+    while (parts.length < 3) parts.push(0);
+    return parts;
+}
+
+function isVersionNewer(candidate, current) {
+    const a = parseSemver(candidate);
+    const b = parseSemver(current);
+    if (!a) return false;
+    if (!b) return true;
+    for (let i = 0; i < 3; i += 1) {
+        if (a[i] > b[i]) return true;
+        if (a[i] < b[i]) return false;
+    }
+    return false;
+}
+
+async function getLatestGithubAppVersion() {
+    const now = Date.now();
+    if (now - cachedGithubRelease.checkedAt < RELEASE_CACHE_TTL_MS) {
+        return cachedGithubRelease.version;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 3000);
+
+    try {
+        const resp = await fetch(GITHUB_RELEASES_LATEST_URL, {
+            method: 'HEAD',
+            redirect: 'manual',
+            signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+
+        const location = resp.headers.get('location') || '';
+        const match = location.match(/\/releases\/tag\/(v?\d+\.\d+\.\d+)/i);
+        if (match && match[1]) {
+            const normalized = `v${match[1].replace(/^[vV]/, '')}`;
+            cachedGithubRelease = { version: normalized, checkedAt: now };
+            return normalized;
+        }
+        cachedGithubRelease = { version: cachedGithubRelease.version, checkedAt: now };
+        return cachedGithubRelease.version;
+    } catch {
+        clearTimeout(timeoutId);
+        return cachedGithubRelease.version;
+    }
+}
+
 // @route   GET /api/web-config
 // @desc    Obtener configuración pública de la web y slides activos del carrusel
 // @access  Public
@@ -51,6 +109,25 @@ router.get('/', async (req, res) => {
         if (!config) {
             config = await WebConfig.create({});
         }
+
+        const currentUrl = String(config.appApkUrl || '').trim();
+        const usesGithubReleases =
+            !currentUrl || currentUrl.includes('github.com/danielherrera99/jufra-mobile/releases');
+
+        if (usesGithubReleases) {
+            const latestGithubVersion = await getLatestGithubAppVersion();
+            if (latestGithubVersion && isVersionNewer(latestGithubVersion, config.appVersion)) {
+                config.appVersion = latestGithubVersion;
+                if (!currentUrl) {
+                    config.appApkUrl = GITHUB_APK_DIRECT_URL;
+                }
+                config.updatedAt = new Date();
+                config.save().catch((err) => {
+                    console.warn('No se pudo persistir appVersion desde GitHub:', err.message);
+                });
+            }
+        }
+
         const slideRows = await db('hero_slides')
             .where('activo', true)
             .orderBy('orden', 'asc')
