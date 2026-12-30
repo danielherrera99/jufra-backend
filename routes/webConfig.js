@@ -3,6 +3,7 @@ const router = express.Router();
 const WebConfig = require('../models/WebConfig');
 const HeroSlide = require('../models/HeroSlide');
 const db = require('../db');
+const QRCode = require('qrcode');
 const { proteger, autorizarRoles } = require('../middleware/auth');
 const multer = require('multer');
 const cloudinary = require('cloudinary').v2;
@@ -47,6 +48,7 @@ const GITHUB_APK_DIRECT_URL = 'https://github.com/danielherrera99/jufra-mobile/r
 const RELEASE_CACHE_TTL_MS = 5 * 60 * 1000;
 
 let cachedGithubRelease = { version: null, checkedAt: 0 };
+let cachedApkMeta = { url: null, sizeMb: null, qrDataUrl: null, checkedAt: 0 };
 
 function parseSemver(raw) {
     const cleaned = String(raw || '').trim().replace(/^[vV]/, '').split(/[-+]/)[0];
@@ -100,6 +102,54 @@ async function getLatestGithubAppVersion() {
     }
 }
 
+async function getApkDownloadMeta(apkUrl) {
+    const cleanUrl = String(apkUrl || '').trim();
+    if (!cleanUrl) return { sizeMb: null, qrDataUrl: null };
+
+    const now = Date.now();
+    if (
+        cachedApkMeta.url === cleanUrl &&
+        now - cachedApkMeta.checkedAt < RELEASE_CACHE_TTL_MS &&
+        cachedApkMeta.qrDataUrl
+    ) {
+        return { sizeMb: cachedApkMeta.sizeMb, qrDataUrl: cachedApkMeta.qrDataUrl };
+    }
+
+    let qrDataUrl = cachedApkMeta.url === cleanUrl ? cachedApkMeta.qrDataUrl : null;
+    if (!qrDataUrl) {
+        try {
+            qrDataUrl = await QRCode.toDataURL(cleanUrl, {
+                width: 220,
+                margin: 1,
+                color: { dark: '#1C120C', light: '#FFFFFF' }
+            });
+        } catch {
+            qrDataUrl = null;
+        }
+    }
+
+    let sizeMb = cachedApkMeta.url === cleanUrl ? cachedApkMeta.sizeMb : null;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 2500);
+    try {
+        const resp = await fetch(cleanUrl, {
+            method: 'HEAD',
+            redirect: 'follow',
+            signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+        const len = Number(resp.headers.get('content-length'));
+        if (Number.isFinite(len) && len > 0) {
+            sizeMb = Math.round(len / (1024 * 1024));
+        }
+    } catch {
+        clearTimeout(timeoutId);
+    }
+
+    cachedApkMeta = { url: cleanUrl, sizeMb, qrDataUrl, checkedAt: now };
+    return { sizeMb, qrDataUrl };
+}
+
 // @route   GET /api/web-config
 // @desc    Obtener configuración pública de la web y slides activos del carrusel
 // @access  Public
@@ -128,12 +178,15 @@ router.get('/', async (req, res) => {
             }
         }
 
+        const effectiveApkUrl = String(config.appApkUrl || '').trim() || GITHUB_APK_DIRECT_URL;
+        const { sizeMb: appSizeMb, qrDataUrl: appApkQr } = await getApkDownloadMeta(effectiveApkUrl);
+
         const slideRows = await db('hero_slides')
             .where('activo', true)
             .orderBy('orden', 'asc')
             .orderBy('created_at', 'asc');
         const heroSlides = slideRows.map(r => HeroSlide.fromPostgres(r));
-        res.json({ success: true, data: config, heroSlides });
+        res.json({ success: true, data: config, heroSlides, appApkQr, appSizeMb });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -167,6 +220,54 @@ router.put('/', proteger, autorizarRoles('admin'), upload.single('promoFile'), a
     }
 });
 
+async function getApkDownloadMeta(apkUrl) {
+    const cleanUrl = String(apkUrl || '').trim();
+    if (!cleanUrl) return { sizeMb: null, qrDataUrl: null };
+
+    const now = Date.now();
+    if (
+        cachedApkMeta.url === cleanUrl &&
+        now - cachedApkMeta.checkedAt < RELEASE_CACHE_TTL_MS &&
+        cachedApkMeta.qrDataUrl
+    ) {
+        return { sizeMb: cachedApkMeta.sizeMb, qrDataUrl: cachedApkMeta.qrDataUrl };
+    }
+
+    let qrDataUrl = cachedApkMeta.url === cleanUrl ? cachedApkMeta.qrDataUrl : null;
+    if (!qrDataUrl) {
+        try {
+            qrDataUrl = await QRCode.toDataURL(cleanUrl, {
+                width: 220,
+                margin: 1,
+                color: { dark: '#1C120C', light: '#FFFFFF' }
+            });
+        } catch {
+            qrDataUrl = null;
+        }
+    }
+
+    let sizeMb = cachedApkMeta.url === cleanUrl ? cachedApkMeta.sizeMb : null;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 2500);
+    try {
+        const resp = await fetch(cleanUrl, {
+            method: 'HEAD',
+            redirect: 'follow',
+            signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+        const len = Number(resp.headers.get('content-length'));
+        if (Number.isFinite(len) && len > 0) {
+            sizeMb = Math.round(len / (1024 * 1024));
+        }
+    } catch {
+        clearTimeout(timeoutId);
+    }
+
+    cachedApkMeta = { url: cleanUrl, sizeMb, qrDataUrl, checkedAt: now };
+    return { sizeMb, qrDataUrl };
+}
+
 // @route   GET /api/web-config/hero-slides
 // @desc    Obtener slides activos del carrusel principal
 // @access  Public
@@ -181,6 +282,54 @@ router.get('/hero-slides', async (req, res) => {
         res.status(500).json({ success: false, message: error.message });
     }
 });
+
+async function getApkDownloadMeta(apkUrl) {
+    const cleanUrl = String(apkUrl || '').trim();
+    if (!cleanUrl) return { sizeMb: null, qrDataUrl: null };
+
+    const now = Date.now();
+    if (
+        cachedApkMeta.url === cleanUrl &&
+        now - cachedApkMeta.checkedAt < RELEASE_CACHE_TTL_MS &&
+        cachedApkMeta.qrDataUrl
+    ) {
+        return { sizeMb: cachedApkMeta.sizeMb, qrDataUrl: cachedApkMeta.qrDataUrl };
+    }
+
+    let qrDataUrl = cachedApkMeta.url === cleanUrl ? cachedApkMeta.qrDataUrl : null;
+    if (!qrDataUrl) {
+        try {
+            qrDataUrl = await QRCode.toDataURL(cleanUrl, {
+                width: 220,
+                margin: 1,
+                color: { dark: '#1C120C', light: '#FFFFFF' }
+            });
+        } catch {
+            qrDataUrl = null;
+        }
+    }
+
+    let sizeMb = cachedApkMeta.url === cleanUrl ? cachedApkMeta.sizeMb : null;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 2500);
+    try {
+        const resp = await fetch(cleanUrl, {
+            method: 'HEAD',
+            redirect: 'follow',
+            signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+        const len = Number(resp.headers.get('content-length'));
+        if (Number.isFinite(len) && len > 0) {
+            sizeMb = Math.round(len / (1024 * 1024));
+        }
+    } catch {
+        clearTimeout(timeoutId);
+    }
+
+    cachedApkMeta = { url: cleanUrl, sizeMb, qrDataUrl, checkedAt: now };
+    return { sizeMb, qrDataUrl };
+}
 
 // @route   GET /api/web-config/hero-slides/admin
 // @desc    Obtener todos los slides (activos e inactivos) para el panel admin
