@@ -5,6 +5,7 @@ const Asistencia = require('../models/Asistencia');
 const Usuario = require('../models/Usuario');
 const { proteger, autorizarRoles } = require('../middleware/auth');
 const { isSuperAdmin, getUserFraternidadId } = require('../utils/multiTenantFilter');
+const { styleHeaderRow } = require('../utils/excelStyle');
 
 function isCallerConsejoOrAdmin(usuario) {
     if (!usuario) return false;
@@ -445,7 +446,19 @@ router.get('/exportar', proteger, autorizarRoles('admin', 'consejo'), async (req
 
         const ExcelJS = require('exceljs');
         const workbook = new ExcelJS.Workbook();
-        const worksheet = workbook.addWorksheet('Asistencias');
+        const resumenSheet = workbook.addWorksheet('Resumen por Hermano');
+        const worksheet = workbook.addWorksheet('Detalle Asistencias');
+
+        resumenSheet.columns = [
+            { header: 'Hermano / Invitado', key: 'hermano', width: 34 },
+            { header: 'Total Registros', key: 'total', width: 16 },
+            { header: 'Presentes', key: 'presentes', width: 13 },
+            { header: 'Tardanzas', key: 'tardanzas', width: 13 },
+            { header: 'Justificados / Permisos', key: 'justificados', width: 22 },
+            { header: 'Faltas / Ausentes', key: 'faltas', width: 18 },
+            { header: '% Asistencia', key: 'porcentaje', width: 15 },
+        ];
+        styleHeaderRow(resumenSheet);
 
         worksheet.columns = [
             { header: 'Fecha', key: 'fecha', width: 15 },
@@ -455,22 +468,97 @@ router.get('/exportar', proteger, autorizarRoles('admin', 'consejo'), async (req
             { header: 'Método', key: 'metodo', width: 15 },
             { header: 'Tema / Observaciones', key: 'observaciones', width: 32 },
         ];
+        styleHeaderRow(worksheet);
 
         const asistencias = await Asistencia.find(filtro)
             .populate('usuario', 'nombre apellido')
             .populate('persona')
             .sort({ fecha: -1 });
 
+        const summaryMap = new Map();
+
         asistencias.forEach(a => {
+            const displayName = formatPersonaDisplayName(a);
+            const rawEstado = String(a.estado || '').toLowerCase().trim();
+            const resolvedEstado = rawEstado || (a.presente ? 'presente' : 'falta');
+
+            const key = a.persona?._id || a.persona?.id || a.usuario?._id || a.usuario?.id || displayName.toLowerCase();
+            if (!summaryMap.has(String(key))) {
+                summaryMap.set(String(key), {
+                    hermano: displayName,
+                    total: 0,
+                    presentes: 0,
+                    tardanzas: 0,
+                    justificados: 0,
+                    faltas: 0
+                });
+            }
+            const agg = summaryMap.get(String(key));
+            agg.total += 1;
+            if (resolvedEstado === 'presente' || (a.presente && !['tardanza', 'justificado', 'permiso'].includes(resolvedEstado))) {
+                agg.presentes += 1;
+            } else if (resolvedEstado === 'tardanza') {
+                agg.tardanzas += 1;
+            } else if (resolvedEstado === 'justificado' || resolvedEstado === 'permiso') {
+                agg.justificados += 1;
+            } else {
+                agg.faltas += 1;
+            }
+
             worksheet.addRow({
                 fecha: a.fecha ? String(a.fecha).slice(0, 10).split('-').reverse().join('/') : '',
-                hermano: formatPersonaDisplayName(a),
+                hermano: displayName,
                 tipo: a.tipoReunion,
-                estado: a.estado ? (a.estado.charAt(0).toUpperCase() + a.estado.slice(1)) : (a.presente ? 'Presente' : 'Falta'),
+                estado: resolvedEstado.charAt(0).toUpperCase() + resolvedEstado.slice(1),
                 metodo: a.metodoRegistro,
                 observaciones: a.observaciones || ''
             });
         });
+
+        const sortedResumen = Array.from(summaryMap.values()).sort((a, b) =>
+            a.hermano.localeCompare(b.hermano, 'es', { sensitivity: 'base' })
+        );
+
+        let sumTotal = 0;
+        let sumPresentes = 0;
+        let sumTardanzas = 0;
+        let sumJustificados = 0;
+        let sumFaltas = 0;
+
+        sortedResumen.forEach((item) => {
+            const efectivos = item.presentes + item.tardanzas;
+            const pct = item.total > 0 ? Number(((efectivos / item.total) * 100).toFixed(1)) : 0;
+            sumTotal += item.total;
+            sumPresentes += item.presentes;
+            sumTardanzas += item.tardanzas;
+            sumJustificados += item.justificados;
+            sumFaltas += item.faltas;
+
+            resumenSheet.addRow({
+                hermano: item.hermano,
+                total: item.total,
+                presentes: item.presentes,
+                tardanzas: item.tardanzas,
+                justificados: item.justificados,
+                faltas: item.faltas,
+                porcentaje: `${pct}%`
+            });
+        });
+
+        if (sortedResumen.length > 0) {
+            const pctGlobal = sumTotal > 0 ? Number((((sumPresentes + sumTardanzas) / sumTotal) * 100).toFixed(1)) : 0;
+            resumenSheet.addRow({});
+            const totalRow = resumenSheet.addRow({
+                hermano: `TOTAL GENERAL (${sortedResumen.length} hermanos)`,
+                total: sumTotal,
+                presentes: sumPresentes,
+                tardanzas: sumTardanzas,
+                justificados: sumJustificados,
+                faltas: sumFaltas,
+                porcentaje: `${pctGlobal}%`
+            });
+            totalRow.font = { bold: true };
+        }
 
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         res.setHeader('Content-Disposition', 'attachment; filename=asistencias.xlsx');

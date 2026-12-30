@@ -10,6 +10,7 @@ const {
     canModifyItem
 } = require('../utils/multiTenantFilter');
 const { sanitizeDateField } = require('../utils/syncHermanoUsuario');
+const { styleHeaderRow, formatDatePe } = require('../utils/excelStyle');
 
 const CATEGORIA_LABELS = {
     diezmo: 'Aporte Fraterno',
@@ -65,7 +66,8 @@ router.get('/exportar/excel', proteger, autorizarRoles('admin', 'consejo'), asyn
         
         const ExcelJS = require('exceljs');
         const workbook = new ExcelJS.Workbook();
-        const worksheet = workbook.addWorksheet('Finanzas');
+        const worksheet = workbook.addWorksheet('Movimientos');
+        const categoriaSheet = workbook.addWorksheet('Resumen por Categoría');
 
         worksheet.columns = [
             { header: 'Fecha', key: 'fecha', width: 15 },
@@ -75,32 +77,39 @@ router.get('/exportar/excel', proteger, autorizarRoles('admin', 'consejo'), asyn
             { header: 'Monto (S/)', key: 'monto', width: 15 },
             { header: 'Registrado Por', key: 'registrado', width: 25 },
         ];
-
-        // Estilos para cabecera
-        worksheet.getRow(1).font = { bold: true };
-        worksheet.getRow(1).fill = {
-            type: 'pattern',
-            pattern: 'solid',
-            fgColor: { argb: 'FFE0E0E0' }
-        };
+        styleHeaderRow(worksheet);
 
         let ingresos = 0;
         let egresos = 0;
+        const categoriaMap = new Map();
 
         transacciones.forEach(t => {
-            const dateStr = t.fecha ? new Date(t.fecha).toLocaleDateString('es-PE') : '';
+            const dateStr = formatDatePe(t.fecha);
             const val = parseFloat(t.monto) || 0;
+            const catLabel = CATEGORIA_LABELS[t.categoria] || t.categoria || 'Otros';
+
             worksheet.addRow({
                 fecha: dateStr,
                 tipo: t.tipo === 'ingreso' ? 'Ingreso' : 'Egreso',
-                categoria: CATEGORIA_LABELS[t.categoria] || t.categoria,
+                categoria: catLabel,
                 descripcion: t.descripcion,
                 monto: val,
                 registrado: t.registradoPor ? t.registradoPor.nombreCompleto : 'Desconocido'
             });
 
-            if (t.tipo === 'ingreso') ingresos += val;
-            else egresos += val;
+            if (!categoriaMap.has(catLabel)) {
+                categoriaMap.set(catLabel, { categoria: catLabel, ingresos: 0, egresos: 0, movimientos: 0 });
+            }
+            const catAgg = categoriaMap.get(catLabel);
+            catAgg.movimientos += 1;
+
+            if (t.tipo === 'ingreso') {
+                ingresos += val;
+                catAgg.ingresos += val;
+            } else {
+                egresos += val;
+                catAgg.egresos += val;
+            }
         });
 
         // Fila de total
@@ -108,6 +117,36 @@ router.get('/exportar/excel', proteger, autorizarRoles('admin', 'consejo'), asyn
         worksheet.addRow({ descripcion: 'TOTAL INGRESOS', monto: ingresos }).font = { bold: true };
         worksheet.addRow({ descripcion: 'TOTAL EGRESOS', monto: egresos }).font = { bold: true };
         worksheet.addRow({ descripcion: 'SALDO ACTUAL', monto: ingresos - egresos }).font = { bold: true };
+
+        categoriaSheet.columns = [
+            { header: 'Categoría', key: 'categoria', width: 26 },
+            { header: 'Movimientos', key: 'movimientos', width: 14 },
+            { header: 'Ingresos (S/)', key: 'ingresos', width: 16 },
+            { header: 'Egresos (S/)', key: 'egresos', width: 16 },
+            { header: 'Balance Neto (S/)', key: 'balance', width: 18 },
+        ];
+        styleHeaderRow(categoriaSheet);
+
+        Array.from(categoriaMap.values())
+            .sort((a, b) => a.categoria.localeCompare(b.categoria, 'es'))
+            .forEach((cat) => {
+                categoriaSheet.addRow({
+                    categoria: cat.categoria,
+                    movimientos: cat.movimientos,
+                    ingresos: Number(cat.ingresos.toFixed(2)),
+                    egresos: Number(cat.egresos.toFixed(2)),
+                    balance: Number((cat.ingresos - cat.egresos).toFixed(2))
+                });
+            });
+
+        categoriaSheet.addRow({});
+        categoriaSheet.addRow({
+            categoria: 'TOTAL GENERAL',
+            movimientos: transacciones.length,
+            ingresos: Number(ingresos.toFixed(2)),
+            egresos: Number(egresos.toFixed(2)),
+            balance: Number((ingresos - egresos).toFixed(2))
+        }).font = { bold: true };
 
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         res.setHeader('Content-Disposition', 'attachment; filename=Finanzas_JUFRA.xlsx');

@@ -15,6 +15,7 @@ const {
     canModifyItem
 } = require('../utils/multiTenantFilter');
 const { sanitizeDateField } = require('../utils/syncHermanoUsuario');
+const { styleHeaderRow, formatDatePe } = require('../utils/excelStyle');
 
 // Solo administradores pueden gestionar el inventario
 const soloAdmin = [proteger, autorizarRoles('admin')];
@@ -361,6 +362,140 @@ router.post('/:id/devolver', soloAdmin, async (req, res) => {
     } catch (error) {
         console.error('Error al registrar devolución:', error);
         res.status(500).json({ success: false, message: 'Error al registrar devolución', error: error.message });
+    }
+});
+
+// @route   GET /api/inventario/exportar/excel
+// @desc    Exportar catálogo de bienes e historial de préstamos a Excel (.xlsx)
+// @access  Private (Admin)
+router.get('/exportar/excel', soloAdmin, async (req, res) => {
+    try {
+        const fratId = resolveScopedFraternidad(req);
+
+        const articuloRows = await applyInventarioScope(db('inventario'), fratId).orderBy('nombre', 'asc');
+        const prestamoRows = await applyInventarioScope(
+            db('prestamos_inventario as p')
+                .join('inventario as i', 'p.articulo_id', 'i.id')
+                .leftJoin('usuarios as u', 'p.usuario_id', 'u.id')
+                .leftJoin('usuarios as reg', 'p.registrado_por', 'reg.id'),
+            fratId,
+            'i'
+        )
+            .select(
+                'p.*',
+                'i.nombre as articulo_nombre',
+                'i.categoria as articulo_categoria',
+                'i.codigo as articulo_codigo',
+                'u.nombre as usuario_nombre',
+                'u.apellido as usuario_apellido',
+                'u.telefono as usuario_telefono',
+                'reg.nombre as registrador_nombre',
+                'reg.apellido as registrador_apellido'
+            )
+            .orderBy('p.fecha_prestamo', 'desc');
+
+        const activeLoanByArticle = new Map();
+        for (const p of prestamoRows) {
+            if (p.estado === 'activo' && !activeLoanByArticle.has(p.articulo_id)) {
+                activeLoanByArticle.set(p.articulo_id, p);
+            }
+        }
+
+        const ESTADO_LABELS = {
+            disponible: 'Disponible',
+            prestado: 'En Préstamo',
+            mantenimiento: 'Mantenimiento',
+            baja: 'Dado de baja'
+        };
+
+        const ExcelJS = require('exceljs');
+        const workbook = new ExcelJS.Workbook();
+        const catalogSheet = workbook.addWorksheet('Catálogo de Bienes');
+        const loansSheet = workbook.addWorksheet('Historial de Préstamos');
+
+        catalogSheet.columns = [
+            { header: 'Código', key: 'codigo', width: 14 },
+            { header: 'Nombre del Bien', key: 'nombre', width: 32 },
+            { header: 'Categoría', key: 'categoria', width: 18 },
+            { header: 'Estado', key: 'estado', width: 16 },
+            { header: 'Ubicación', key: 'ubicacion', width: 24 },
+            { header: 'Responsable Actual', key: 'responsable', width: 26 },
+            { header: 'Devolución Esperada', key: 'devolucion', width: 18 },
+            { header: 'Descripción', key: 'descripcion', width: 36 },
+        ];
+        styleHeaderRow(catalogSheet);
+
+        const counts = { disponible: 0, prestado: 0, mantenimiento: 0, otro: 0 };
+
+        for (const r of articuloRows) {
+            const loan = activeLoanByArticle.get(r.id);
+            const responsable = loan
+                ? (`${loan.usuario_nombre || ''} ${loan.usuario_apellido || ''}`.trim() || loan.nombre_persona || '')
+                : '';
+
+            if (r.estado === 'disponible') counts.disponible += 1;
+            else if (r.estado === 'prestado') counts.prestado += 1;
+            else if (r.estado === 'mantenimiento') counts.mantenimiento += 1;
+            else counts.otro += 1;
+
+            catalogSheet.addRow({
+                codigo: r.codigo || '—',
+                nombre: r.nombre,
+                categoria: r.categoria || 'otros',
+                estado: ESTADO_LABELS[r.estado] || r.estado,
+                ubicacion: r.ubicacion || 'Sin especificar',
+                responsable: responsable || '—',
+                devolucion: loan ? formatDatePe(loan.fecha_devolucion_esperada) : '—',
+                descripcion: r.descripcion || ''
+            });
+        }
+
+        catalogSheet.addRow({});
+        const resumenRow = catalogSheet.addRow({
+            nombre: `TOTAL BIENES: ${articuloRows.length}`,
+            estado: `Disp: ${counts.disponible} · Prést: ${counts.prestado} · Mant: ${counts.mantenimiento}`
+        });
+        resumenRow.font = { bold: true };
+
+        loansSheet.columns = [
+            { header: 'Artículo', key: 'articulo', width: 28 },
+            { header: 'Código', key: 'codigo', width: 14 },
+            { header: 'Categoría', key: 'categoria', width: 16 },
+            { header: 'Hermano / Responsable', key: 'responsable', width: 26 },
+            { header: 'Teléfono', key: 'telefono', width: 15 },
+            { header: 'Fecha Préstamo', key: 'fechaPrestamo', width: 16 },
+            { header: 'Devolución Esperada', key: 'fechaEsperada', width: 18 },
+            { header: 'Fecha Devuelto', key: 'fechaReal', width: 16 },
+            { header: 'Estado', key: 'estado', width: 14 },
+            { header: 'Observaciones', key: 'obs', width: 34 },
+        ];
+        styleHeaderRow(loansSheet);
+
+        for (const p of prestamoRows) {
+            const responsable = `${p.usuario_nombre || ''} ${p.usuario_apellido || ''}`.trim() || p.nombre_persona || 'Sin asignar';
+            const obs = [p.observaciones_prestamo, p.observaciones_devolucion].filter(Boolean).join(' | ');
+            loansSheet.addRow({
+                articulo: p.articulo_nombre,
+                codigo: p.articulo_codigo || '—',
+                categoria: p.articulo_categoria || '',
+                responsable,
+                telefono: p.usuario_telefono || p.telefono_contacto || '',
+                fechaPrestamo: formatDatePe(p.fecha_prestamo),
+                fechaEsperada: formatDatePe(p.fecha_devolucion_esperada),
+                fechaReal: formatDatePe(p.fecha_devolucion_real),
+                estado: p.estado === 'activo' ? 'En préstamo' : 'Devuelto',
+                obs
+            });
+        }
+
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', 'attachment; filename=Inventario_JUFRA.xlsx');
+
+        await workbook.xlsx.write(res);
+        res.end();
+    } catch (error) {
+        console.error('Error al exportar inventario:', error);
+        res.status(500).json({ success: false, message: 'Error al exportar inventario' });
     }
 });
 
