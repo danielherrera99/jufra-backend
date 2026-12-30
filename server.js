@@ -97,6 +97,7 @@ app.use('/api/finanzas', require('./routes/finanzas'));
 app.use('/api/campaigns', require('./routes/campaignRoutes'));
 app.use('/api/registros-mascotas', require('./routes/registroMascotas'));
 app.use('/api/inventario', require('./routes/inventario'));
+app.use('/api/recordatorios', require('./routes/recordatorios'));
 
 // Ruta de prueba
 app.get('/', (req, res) => {

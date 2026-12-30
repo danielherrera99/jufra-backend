@@ -4,6 +4,10 @@
     {
       "path": "/api/metricas-sociales/cron",
       "schedule": "0 8 * * *"
+    },
+    {
+      "path": "/api/recordatorios/cron",
+      "schedule": "0 13 * * *"
     }
   ],
   "rewrites": [
